@@ -3,7 +3,8 @@ import { t, onLang, applyI18n } from '../core/i18n.js';
 import { html, raw, $, $$, icon, initials, fmtRelative, projectNo, toast, modal, reducedMotion, esc } from '../core/ui.js';
 import { auth, signOut, updateProfile } from '../core/auth.js';
 import { supabase, signedUrl } from '../lib/supabase.js';
-import { listNotifications, markNotificationsRead } from '../core/api.js';
+import { listNotifications, markNotificationsRead, countUnreadNotifications, countUnreadMessages, getProject } from '../core/api.js';
+import { linkTarget } from '../core/workspace.js';
 import { navigate, refreshRoute } from '../core/router.js';
 import { applyTheme, getTheme } from '../core/theme.js';
 import { getPreferences, savePreferences, onPreferencesChange } from '../core/preferences.js';
@@ -50,7 +51,7 @@ export function navFor(path) {
   return null;
 }
 
-let root; let channel; let offLang; let notifs = []; let unreadMsgs = 0; let docClick; let offPrefs; let menuCleanup = null;
+let root; let channel; let offLang; let notifs = []; let unreadMsgs = 0; let unreadNotifs = 0; let docClick; let offPrefs; let menuCleanup = null;
 
 export function mountShell(el) {
   root = el;
@@ -215,7 +216,12 @@ function render() {
     try { await updateProfile({ theme: next }); } catch (_) { /* non-critical */ }
   });
   $$('[data-pop]', root).forEach((b) => b.addEventListener('click', (e) => { e.stopPropagation(); togglePop(b.dataset.pop, b); }));
-  $('[data-mark-all]', root).addEventListener('click', async () => { await markNotificationsRead(); notifs.forEach((n) => (n.read_at = n.read_at || new Date().toISOString())); paintNotifs(); paintBadges(); });
+  $('[data-mark-all]', root).addEventListener('click', async () => {
+    const { error } = await markNotificationsRead();
+    if (error) { toast(t('errors.generic'), 'err'); return; }
+    notifs.forEach((n) => (n.read_at = n.read_at || new Date().toISOString())); unreadNotifs = 0;
+    paintNotifs(); paintBadges(); emitNotifs();
+  });
   $$('[data-open-nav]', root).forEach((b) => b.addEventListener('click', () => document.body.classList.add('af-nav-open')));
   $$('[data-side-toggle]', root).forEach((b) => b.addEventListener('click', (e) => { e.stopPropagation(); toggleSidebar(); }));
   $$('[data-search]', root).forEach((b) => b.addEventListener('click', () => { document.body.classList.remove('af-nav-open'); closePops(); search(); }));
@@ -335,28 +341,47 @@ export function notifText(n) {
   };
   return (map[n.type] || (() => t('notif.generic')))();
 }
-export function openNotifLink(n) {
-  if (!n.link) return;
-  if (n.link.startsWith('admin.html')) location.href = n.link;
-  else if (n.link.startsWith('#/')) navigate(n.link.slice(1));
+/**
+ * Open the target of a notification. Phase 1A: links to a project / thread that no longer exists
+ * show a clear message (and the notification is marked read) instead of an empty «not found» page.
+ */
+export async function openNotifLink(n) {
+  if (!n?.link) return;
+  if (n.link.startsWith('admin.html')) { location.href = n.link; return; }
+  if (!n.link.startsWith('#/')) return;
+  const tgt = linkTarget(n.link);
+  if (tgt) {
+    let exists = true;
+    try {
+      if (tgt.kind === 'project') exists = !!(await getProject(tgt.id));
+      else { const { data, error } = await supabase.from('threads').select('id').eq('id', tgt.id).maybeSingle(); exists = !!data || !!error; }
+    } catch (_) { exists = true; /* network error: let the page itself report it */ }
+    if (!exists) {
+      toast(t(tgt.kind === 'project' ? 'notif.goneProject' : 'notif.goneThread'), 'info');
+      if (!n.read_at) { await markNotificationsRead([n.id]); refreshNotifications(); }
+      return;
+    }
+  }
+  navigate(n.link.slice(1));
 }
 
+/** Tell open pages (e.g. the workspace) that notification state changed. */
+const emitNotifs = () => window.dispatchEvent(new CustomEvent('af:notifications', { detail: { unread: unreadNotifs } }));
+
 async function loadNotifications() {
-  try {
-    notifs = await listNotifications(30);
-    const { count } = await supabase.from('messages').select('id, threads!inner(client_id)', { count: 'exact', head: true })
-      .eq('threads.client_id', auth.user.id).eq('from_admin', true).is('read_at', null);
-    unreadMsgs = count || 0;
-  } catch (e) { console.warn('notifications', e); }
-  paintNotifs(); paintBadges();
+  // list = last 30 for the popover; counters = exact server counts (not limited to the list)
+  const [l, cn, cm] = await Promise.allSettled([listNotifications(30), countUnreadNotifications(), countUnreadMessages()]);
+  if (l.status === 'fulfilled') notifs = l.value; else console.warn('notifications', l.reason);
+  if (cn.status === 'fulfilled') unreadNotifs = cn.value; else unreadNotifs = notifs.filter((n) => !n.read_at).length;
+  if (cm.status === 'fulfilled') unreadMsgs = cm.value; else console.warn('unread messages', cm.reason);
+  paintNotifs(); paintBadges(); emitNotifs();
 }
 
 function paintNotifs() {
   const list = $('.af-notif-list', root);
   if (!list) return;
-  const unread = notifs.filter((n) => !n.read_at).length;
   const dot = $('.af-dot-count', root);
-  dot.hidden = !unread; dot.textContent = unread > 9 ? '9+' : String(unread);
+  dot.hidden = !unreadNotifs; dot.textContent = unreadNotifs > 9 ? '9+' : String(unreadNotifs);
   list.innerHTML = notifs.length ? String(html`${notifs.slice(0, 8).map((n) => html`
     <button type="button" class="af-notif ${n.read_at ? '' : 'is-unread'}" data-nid="${n.id}">
       <span class="af-notif__dot"></span>
@@ -364,7 +389,7 @@ function paintNotifs() {
     </button>`)}`) : String(html`<p class="af-notif-empty">${t('notif.empty')}</p>`);
   $$('[data-nid]', list).forEach((b) => b.addEventListener('click', async () => {
     const n = notifs.find((x) => x.id === b.dataset.nid);
-    if (!n.read_at) { n.read_at = new Date().toISOString(); markNotificationsRead([n.id]); paintNotifs(); paintBadges(); }
+    if (!n.read_at) { n.read_at = new Date().toISOString(); unreadNotifs = Math.max(0, unreadNotifs - 1); markNotificationsRead([n.id]); paintNotifs(); paintBadges(); emitNotifs(); }
     closePops(); openNotifLink(n);
   }));
 }
@@ -373,7 +398,6 @@ export const getNotifs = () => notifs;
 function paintBadges() {
   if (!root) return;
   $$('[data-badge="messages"]', root).forEach((b) => { b.hidden = !unreadMsgs; if (!b.classList.contains('af-badge--dot')) b.textContent = unreadMsgs > 9 ? '9+' : String(unreadMsgs); });
-  const unreadNotifs = notifs.filter((n) => !n.read_at).length;
   $$('[data-badge="notif"]', root).forEach((b) => { b.hidden = !unreadNotifs; b.textContent = unreadNotifs > 9 ? '9+' : String(unreadNotifs); });
 }
 export function bumpUnreadMessages(delta) { unreadMsgs = Math.max(0, unreadMsgs + delta); paintBadges(); }
@@ -384,8 +408,9 @@ function subscribeRealtime() {
     .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'notifications', filter: `user_id=eq.${auth.user.id}` }, (payload) => {
       const n = payload.new;
       notifs.unshift(n); notifs = notifs.slice(0, 30);
-      paintNotifs(); paintBadges();
-      if (n.type === 'message') { unreadMsgs++; paintBadges(); }
+      if (!n.read_at) unreadNotifs++;
+      if (n.type === 'message') unreadMsgs++;
+      paintNotifs(); paintBadges(); emitNotifs();
       // 3.0: per-category pop-ups, sound, system notification and quiet hours (record always stays in the center)
       const plan = alertPlan(n, getPreferences(), { hidden: document.visibilityState !== 'visible', permission: browserPermission() });
       if (plan.toast) toast(notifText(n), 'info');

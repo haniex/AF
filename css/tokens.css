@@ -4,10 +4,10 @@
    Light is the main theme; dark is an equal, calm alternative.
    Type scale: 12 · 14 · 16 · 20 · 24 · 36 · 64
    Radius:     4 · 6 · 8 · 12 (sheets/dialogs) · full (avatars, dots)
-   The public page (signed-out visitors) is always light, like its dialogs.
+   Dark (body.dark) is the main theme since Phase 1A; light (body.light / :root) stays available.
    Spacing:    4 · 8 · 12 · 16 · 24 · 32 · 48 · 64
    ===================================================================== */
-:root, .theme-light, body.af-access-on :is(.af-modal, .af-toasts) {
+:root, .theme-light {
   color-scheme: light;
   --bg: #FFFFFF;
   --bg-2: #FAFAF9;

@@ -68,7 +68,7 @@ function renderShell() {
   const c = CONFIG.CONTACTS || {};
   const tg = String(c.telegram || '').replace(/^@/, '');
   ui.innerHTML = String(html`
-  <div class="acc theme-light" data-mode="${mode}">
+  <div class="acc" data-mode="${mode}">
     <header class="pub-top">
       <a class="pub-logo" href="./" aria-label="AF STUDIO"><b>AF</b><span>STUDIO</span></a>
       <nav class="pub-nav" aria-label="${t('pub.navLabel')}">

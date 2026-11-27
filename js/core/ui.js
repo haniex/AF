@@ -218,13 +218,14 @@ export function reveal(root, sel = '[data-reveal]') {
 /** 3.3: magnetic hover removed (decorative). Kept as a no-op for API compatibility. */
 export function magnetic() {}
 
-export function loadScript(src) {
+export function loadScript(src, { integrity = '' } = {}) {
   return new Promise((res, rej) => {
     if (document.querySelector(`script[src="${src}"]`)?.dataset.loaded) return res();
     const existing = document.querySelector(`script[src="${src}"]`);
     if (existing) { existing.addEventListener('load', () => res()); existing.addEventListener('error', rej); return; }
     const s = document.createElement('script');
     s.src = src; s.async = true; s.crossOrigin = 'anonymous';
+    if (integrity) { s.integrity = integrity; s.referrerPolicy = 'no-referrer'; } // SRI: a modified CDN file is refused
     s.onload = () => { s.dataset.loaded = '1'; res(); };
     s.onerror = () => rej(new Error('script_load_failed: ' + src));
     document.head.appendChild(s);

@@ -16,9 +16,11 @@ import { prefs } from '../core/prefs.js';
 const V = '0.170.0';
 const CDN = `https://cdn.jsdelivr.net/npm/three@${V}`;
 const ESM = (p) => `${CDN}/examples/jsm/${p}/+esm`;
+// Demo assets pinned to one commit of KhronosGroup/glTF-Sample-Assets (main @ 2026-11-20) instead of the moving branch.
+const KH_REV = 'e124e8d8d7330a5372bc2b4d00d39a4a9d7997ea';
 const KH = (name) => [
-  `https://cdn.jsdelivr.net/gh/KhronosGroup/glTF-Sample-Assets@main/Models/${name}/glTF-Binary/${name}.glb`,
-  `https://raw.githubusercontent.com/KhronosGroup/glTF-Sample-Assets/main/Models/${name}/glTF-Binary/${name}.glb`,
+  `https://cdn.jsdelivr.net/gh/KhronosGroup/glTF-Sample-Assets@${KH_REV}/Models/${name}/glTF-Binary/${name}.glb`,
+  `https://raw.githubusercontent.com/KhronosGroup/glTF-Sample-Assets/${KH_REV}/Models/${name}/glTF-Binary/${name}.glb`,
 ];
 
 // Showcase-grade demo models. NOT AF works — clearly labelled with author and licence.

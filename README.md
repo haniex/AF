@@ -1,3 +1,14 @@
+# AF STUDIO
+
+> **Phase 1A (стабилизация, 27.11.2026).** Актуальные документы:
+> `docs/AF-STUDIO-PRODUCT-AUDIT.md` — аудит · `docs/PHASE-1-IMPLEMENTATION-REPORT.md` — что сделано и как выложить ·
+> `docs/PHASE-1-TEST-RESULTS.md` — проверки · `docs/AI-BUDGET-PLAN.md` · `docs/AI-PROVIDER-STATUS.md` · `docs/SMTP-SETUP.md`.
+>
+> **Edge Functions:** источник истины — `supabase/functions/<имя>/index.ts` и `supabase/functions/_shared/`.
+> Файлы `supabase/dashboard/*.ts` генерируются командой `node tools/build-edge-dashboard.cjs` — не редактируйте их вручную.
+> **Проверки:** `node --test tests/unit.test.mjs` и `node tools/ci/static-checks.cjs` (запускаются в CI: `.github/workflows/ci.yml`).
+> Описание ниже относится к версии 2.0 и частично устарело (стили, Three r134) — см. аудит, раздел P2-6.
+
 # AF STUDIO 2.0
 
 Закрытая платформа 3D-визуализации **AF STUDIO** (Александр Фролов).

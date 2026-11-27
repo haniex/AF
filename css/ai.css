@@ -214,3 +214,7 @@ body.ax-full .ax { height: 100dvh; border-radius: 0; border: 0; }
 .ax-queries a { padding: 2px 9px; border-radius: var(--r-full); border: 1px dashed var(--ax-border); color: var(--ax-muted); }
 .ax-queries a:hover { color: var(--ax-text); border-style: solid; }
 @media (max-width: 860px) { .ax-lights { gap: 6px; padding-right: 2px; } .ax-web span { display: none; } }
+
+/* Phase 1A: an answer that is not in the history is marked explicitly */
+.ax-note--warn { color: var(--warn); }
+.ax-msg--user .ax-bubble + .ax-note--warn { text-align: right; }

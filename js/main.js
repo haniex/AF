@@ -64,14 +64,14 @@ async function showApp() {
   appMounted = true;
   if (access) access.unmountAccess();
   authRoot.hidden = true;
-  // Saved theme follows the account. A brand-new account (not onboarded yet) still carries the database
-  // default, so it keeps the device theme (light by default since 3.3) and stores that choice instead.
-  // 3.3 redesign: light became the main theme. Once per device the account is switched to light;
-  // after that the user's own choice (the sun/moon button or Settings) is respected again.
-  let v33 = null; try { v33 = localStorage.getItem('af.theme.v33'); localStorage.setItem('af.theme.v33', '1'); } catch (_) { /* private mode */ }
-  if (!v33 || auth.profile?.onboarded === false) {
-    applyTheme('light');
-    if (auth.profile && auth.profile.theme !== 'light') import('./core/auth.js').then((m) => m.updateProfile({ theme: 'light' })).catch(() => {});
+  // Phase 1A: dark is the main theme again (owner decision). Version 3.3 switched every account to light
+  // once per device (flag af.theme.v33). That forced switch is undone once per device; after that the
+  // user's own choice (sun/moon button or Settings) is respected. New accounts get the DB default (dark).
+  let undo = false;
+  try { undo = localStorage.getItem('af.theme.v33') === '1' && !localStorage.getItem('af.theme.p1a'); localStorage.setItem('af.theme.p1a', '1'); } catch (_) { /* private mode */ }
+  if (undo && auth.profile?.theme === 'light') {
+    applyTheme('dark');
+    import('./core/auth.js').then((x) => x.updateProfile({ theme: 'dark' })).catch(() => {});
   } else if (auth.profile?.theme) applyTheme(auth.profile.theme);
   // 3.0: account preferences (appearance, workspace…) before the shell is painted.
   // Never blocks access: on failure/timeout defaults are used and Settings offers a retry.

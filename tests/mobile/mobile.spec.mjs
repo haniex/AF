@@ -15,7 +15,7 @@ const BASE = (process.env.AF_URL || 'https://haniex.github.io/AF-STUDIO/').repla
 const EMAIL = process.env.AF_EMAIL || ''; const PASSWORD = process.env.AF_PASSWORD || '';
 const WIDTHS = [320, 360, 375, 390, 414, 430, 768];
 const ROUTES = ['/overview', '/recent', '/portfolio', '/services', '/ai', '/builder', '/calculator', '/lab', '/projects', '/files',
-  '/messages', '/favorites', '/moodboard', '/notifications'];
+  '/messages', '/favorites', '/moodboard', '/notifications', '/settings'];
 const OUT = path.join(path.dirname(new URL(import.meta.url).pathname), 'shots');
 const report = [];
 fs.mkdirSync(OUT, { recursive: true });
@@ -40,21 +40,37 @@ async function measure(page) {
   });
 }
 
+/** Phase 1A: collects JS errors, console errors and failed / 4xx-5xx requests of a page. */
+function watch(page) {
+  const out = { pageErrors: [], consoleErrors: [], failedRequests: [] };
+  page.on('pageerror', (e) => out.pageErrors.push(String(e.message || e).slice(0, 300)));
+  page.on('console', (m) => { if (m.type() === 'error') out.consoleErrors.push(m.text().slice(0, 300)); });
+  page.on('requestfailed', (r) => out.failedRequests.push(`${r.failure()?.errorText || 'failed'} ${r.url().split('?')[0]}`));
+  page.on('response', (r) => { if (r.status() >= 400) out.failedRequests.push(`${r.status()} ${r.url().split('?')[0]}`); });
+  // never record tokens: only the path without the query string is kept
+  out.take = () => { const snap = { pageErrors: [...out.pageErrors], consoleErrors: [...out.consoleErrors], failedRequests: [...out.failedRequests] }; out.pageErrors.length = 0; out.consoleErrors.length = 0; out.failedRequests.length = 0; return snap; };
+  return out;
+}
+
 for (const w of WIDTHS) {
   test.describe(`width ${w}px`, () => {
     test.use({ viewport: { width: w, height: w >= 768 ? 1024 : 844 }, isMobile: w < 768, hasTouch: true, deviceScaleFactor: 2 });
 
     test('sign-in screen', async ({ page }) => {
+      const errs = watch(page);
       await page.goto(BASE + 'index.html');
       await page.waitForSelector('.pub-hero, #af-app:not([hidden])', { timeout: 20000 });
       const m = await measure(page);
-      report.push({ w, route: 'access', ...m });
+      const e = errs.take();
+      report.push({ w, route: 'access', ...m, ...e });
       await page.screenshot({ path: path.join(OUT, `${w}-access.png`), fullPage: true });
       expect(m.overflow, 'horizontal overflow on sign-in').toBeLessThanOrEqual(1);
+      expect.soft(e.pageErrors, 'JavaScript errors on the public page').toEqual([]);
     });
 
     test('platform routes', async ({ page }) => {
       test.skip(!EMAIL || !PASSWORD, 'set AF_EMAIL and AF_PASSWORD to check the signed-in platform');
+      const errs = watch(page);
       await page.goto(BASE + 'index.html');
       await page.click('.pub-signin'); await page.waitForSelector('.acc-sheet:not([hidden]) #email');
       await page.fill('#email', EMAIL); await page.fill('#password', PASSWORD);
@@ -64,7 +80,10 @@ for (const w of WIDTHS) {
         await page.goto(BASE + 'index.html#' + r);
         await page.waitForTimeout(1600); // lazy view + data
         const m = await measure(page);
-        report.push({ w, route: r, ...m });
+        const e = errs.take();
+        report.push({ w, route: r, ...m, ...e });
+        expect.soft(e.pageErrors, `JavaScript errors on ${r}`).toEqual([]);
+        expect.soft(e.failedRequests.filter((x) => /\/(js|css)\//.test(x)), `missing modules / styles on ${r}`).toEqual([]);
         await page.screenshot({ path: path.join(OUT, `${w}${r.replace(/\//g, '-')}.png`) });
         expect.soft(m.overflow, `horizontal overflow on ${r}`).toBeLessThanOrEqual(1);
       }

@@ -3,16 +3,16 @@
    Apple-like: minimal top navigation, large type, one strong image,
    real works, short texts. The sign-in form lives in a side sheet.
    ===================================================================== */
-body.af-access-on { background: #FFFFFF; }
+body.af-access-on { background: var(--bg); }
 .acc { min-height: 100dvh; background: var(--bg); color: var(--text); }
 
 /* ---------------------------------------------------------------- top navigation */
 .pub-top {
   position: sticky; top: 0; z-index: 20; display: grid; grid-template-columns: 1fr auto 1fr; align-items: center; gap: var(--s-24);
   height: 64px; padding: 0 max(var(--s-24), calc((100vw - 1440px) / 2 + var(--s-48)));
-  background: rgba(255, 255, 255, 0.94); border-bottom: 1px solid var(--line);
+  background: color-mix(in srgb, var(--bg) 94%, transparent); border-bottom: 1px solid var(--line);
 }
-@supports (backdrop-filter: blur(1px)) { .pub-top { background: rgba(255, 255, 255, 0.82); backdrop-filter: saturate(180%) blur(16px); } }
+@supports (backdrop-filter: blur(1px)) { .pub-top { background: color-mix(in srgb, var(--bg) 82%, transparent); backdrop-filter: saturate(180%) blur(16px); } }
 .pub-logo { display: inline-flex; align-items: baseline; gap: 6px; justify-self: start; }
 .pub-logo b { font-size: var(--fs-24); font-weight: 700; letter-spacing: -0.03em; }
 .pub-logo span { font-size: var(--fs-12); font-weight: 500; letter-spacing: 0.04em; color: var(--text-2); }

@@ -507,8 +507,133 @@ test('3.3 workspace helpers: greeting, attention, activity, recency', () => {
   assert.deepEqual(WS.needsAttention(ns).map((n) => n.id), [1]);
   const s = WS.byUpdated([{ id: 'a', updated_at: '2026-01-01' }, { id: 'b', updated_at: '2026-03-01' }, { id: 'c', created_at: '2026-02-01' }]);
   assert.deepEqual(s.map((x) => x.id), ['b', 'c', 'a']);
-  const feed = WS.buildActivity({ notifications: [{ created_at: '2026-01-02', payload: { thread_id: 't1' } }], threads: [{ id: 't1', last_message_at: '2026-01-03' }, { id: 't2', last_message_at: '2026-01-01' }], files: [{ created_at: '2026-01-04' }] });
+  // Phase 1A: fixture now carries threads.last_from_admin, which the real schema always has
+  const feed = WS.buildActivity({ notifications: [{ created_at: '2026-01-02', payload: { thread_id: 't1' } }], threads: [{ id: 't1', last_message_at: '2026-01-03', last_from_admin: true }, { id: 't2', last_message_at: '2026-01-01', last_from_admin: false }], files: [{ created_at: '2026-01-04' }] });
   assert.deepEqual(feed.map((i) => i.kind), ['file', 'notif', 'thread'], 'thread already covered by a notification is not duplicated');
+});
+
+test('1A workspace: own last message is never shown as incoming', () => {
+  assert.equal(WS.threadActivityKey({ last_from_admin: false }), 'ws.actThreadMe');
+  assert.equal(WS.threadActivityKey({ last_from_admin: true }), 'ws.actThreadStudio');
+  // the client replied after the studio: the studio notification stays, the own reply is added as «you sent»
+  const feed = WS.buildActivity({
+    notifications: [{ created_at: '2026-01-02', type: 'message', payload: { thread_id: 't1' } }],
+    threads: [{ id: 't1', last_message_at: '2026-01-03', last_from_admin: false }],
+  });
+  assert.deepEqual(feed.map((i) => i.kind), ['thread', 'notif']);
+  assert.equal(feed[0].key, 'ws.actThreadMe');
+  assert.notEqual(t('ws.actThreadMe', { subject: 'x' }), 'ws.actThreadMe');
+  assert.notEqual(t('ws.actThreadStudio', { subject: 'x' }), 'ws.actThreadStudio');
+});
+
+test('1A workspace: attention excludes status changes, handled and orphaned notifications', () => {
+  assert.ok(!WS.ATTENTION_TYPES.includes('project_status'), 'project_status is informational');
+  const ns = [
+    { id: 'a', type: 'message', read_at: null, payload: { thread_id: 'th-read', project_id: 'p1' } },
+    { id: 'b', type: 'message', read_at: null, payload: { thread_id: 'th-unread' } },
+    { id: 'c', type: 'review_request', read_at: null, payload: { round_id: 'r-decided', project_id: 'p1' } },
+    { id: 'd', type: 'review_request', read_at: null, payload: { round_id: 'r-pending', project_id: 'p1' } },
+    { id: 'e', type: 'comment', read_at: null, payload: { project_id: 'p-deleted' } },
+    { id: 'f', type: 'project_status', read_at: null, payload: { project_id: 'p1' } },
+    { id: 'g', type: 'comment', read_at: '2026-01-01', payload: { project_id: 'p1' } },
+    { id: 'h', type: 'new_user', read_at: null, payload: {} },
+  ];
+  const r = WS.attentionItems(ns, { unreadThreadIds: new Set(['th-unread']), pendingRoundIds: new Set(['r-pending']), projectIds: new Set(['p1']) });
+  assert.deepEqual(r.items.map((n) => n.id), ['b', 'd']);
+  assert.deepEqual(r.stale.sort(), ['a', 'c', 'e'], 'handled / orphaned ones are reported for marking as read');
+  // unknown state never drops items
+  assert.deepEqual(WS.attentionItems(ns).items.map((n) => n.id), ['a', 'b', 'c', 'd', 'e']);
+  assert.deepEqual(WS.attentionItems(ns).stale, []);
+});
+
+test('1A workspace: notification link targets are parsed for existence checks', () => {
+  const id = '0b5d1c7e-8a9f-4c2b-9d3e-1f2a3b4c5d6e';
+  assert.deepEqual(WS.linkTarget('#/projects/' + id + '?tab=review'), { kind: 'project', id });
+  assert.deepEqual(WS.linkTarget('#/messages/' + id), { kind: 'thread', id });
+  assert.equal(WS.linkTarget('admin.html#/projects/' + id), null);
+  assert.equal(WS.linkTarget('#/projects/not-a-uuid'), null);
+  assert.equal(WS.linkTarget(undefined), null);
+});
+
+test('1A workspace: admin and client views are separated; counters are exact', () => {
+  const ov = readFileSync(join(ROOT, 'js/views/overview.js'), 'utf8');
+  assert.ok(ov.includes('auth.isAdmin ? renderAdmin(el) : renderClient(el)'));
+  const admin = ov.slice(ov.indexOf('async function renderAdmin'));
+  assert.ok(admin.includes("rpc('admin_stats')") && admin.includes("rpc('admin_activity'"), 'admin summary uses the existing RPCs');
+  assert.ok(!admin.includes('listProjects(') && !admin.includes('ws.att.'), 'no client lists or client wording in the admin view');
+  const client = ov.slice(ov.indexOf('async function renderClient'), ov.indexOf('function attentionSub'));
+  assert.ok(!/admin_stats|admin\.html/.test(client), 'no admin data in the client view');
+  const shell = readFileSync(join(ROOT, 'js/app/shell.js'), 'utf8');
+  assert.ok(shell.includes('countUnreadNotifications()') && !shell.includes("notifs.filter((n) => !n.read_at).length;\n  const dot"), 'badge uses the exact server count');
+  const chat = readFileSync(join(ROOT, 'js/components/chat.js'), 'utf8');
+  assert.ok(chat.includes('markThreadNotificationsRead(threadId)'), 'opening a thread clears its notifications');
+  const api = readFileSync(join(ROOT, 'js/core/api.js'), 'utf8');
+  const fn = api.slice(api.indexOf('export async function markThreadNotificationsRead'));
+  assert.ok(fn.includes(".eq('user_id', auth.user.id)") && fn.includes("markNotificationsRead(") && !fn.includes(".update("), 'only own rows, only via the existing RPC');
+});
+
+test('1A AF AI: request id is reused only for a retry of the same question in the same chat', () => {
+  let n = 0; const mk = () => 'id-' + (++n);
+  assert.equal(C.requestIdFor(null, 'q', 'c1', mk), 'id-1');
+  const failed = { q: 'q', conv: 'c1', id: 'id-1' };
+  assert.equal(C.requestIdFor(failed, 'q', 'c1', mk), 'id-1', 'same question, same chat → same id');
+  assert.equal(C.requestIdFor(failed, 'other', 'c1', mk), 'id-2');
+  assert.equal(C.requestIdFor(failed, 'q', 'c2', mk), 'id-3');
+  assert.equal(C.requestIdFor({ q: 'q', conv: null, id: 'x' }, 'q', undefined, mk), 'x', 'new chat: null and undefined are the same');
+  assert.deepEqual(C.UNCERTAIN_ERRORS, ['network', 'provider_timeout']);
+});
+
+test('1A AF AI: save status never claims a save that did not happen', () => {
+  assert.equal(C.saveStatus({ saved: true, conversation_id: 'c' }), 'saved');
+  assert.equal(C.saveStatus({ saved: false, save_error: 'messages_insert_failed', conversation_id: null }), 'not_saved');
+  assert.equal(C.saveStatus({ saved: true, save_error: 'previous_answer_kept', conversation_id: 'c' }), 'kept_old');
+  assert.equal(C.saveStatus({ saved: null, ephemeral: true }), 'ephemeral');
+  assert.equal(C.saveStatus({ ephemeral: false, conversation_id: 'c' }), 'saved', 'server before 1A (no saved field)');
+  assert.equal(C.saveStatus({ ephemeral: false, conversation_id: null }), 'ephemeral');
+  assert.equal(C.saveStatus(null), 'ephemeral');
+  for (const k of ['ax.notSaved', 'ax.notSavedNote', 'ax.keptOld', 'ax.duplicate', 'ax.networkRetry', 'ax.handoffAlready', 'ax.handoffLimited']) assert.notEqual(t(k, { time: '1' }), k);
+});
+
+test('1A server: handoff goes through user JWT + limits, saves are reported, retries are not charged twice', () => {
+  const src = readFileSync(join(ROOT, 'supabase/functions/ai-chat/index.ts'), 'utf8');
+  const h = src.slice(src.indexOf("if (body.action === 'handoff')"), src.indexOf('// ---------------------------------------------------------------- validate'));
+  assert.ok(h.includes('handoffVerdict(') && h.includes('userClient(auth.token)'), 'limits + user JWT');
+  assert.ok(h.includes("asUser.from('threads').insert") && h.includes("asUser.from('messages').insert"), 'thread and message are not written with the service key');
+  assert.ok(h.includes('duplicate: true') && h.includes("error: 'handoff_limited'"), 'repeat → same thread; limit → clear error');
+  const persist = src.slice(src.indexOf('// ---------------------------------------------------------------- persist'));
+  assert.ok(persist.includes('saved = true') && persist.includes("saveError = 'messages_insert_failed'") && persist.includes('save_error: saveError'));
+  const ins = persist.indexOf("from('ai_messages').insert(rows)"); const del = persist.indexOf("from('ai_messages').delete().in('id', replaceIds)");
+  assert.ok(ins > 0 && del > ins, 'regenerate: the old pair is deleted only after the new one is stored');
+  const dup = src.indexOf("error: 'duplicate_request'"); const charge = src.indexOf("db.rpc('ai_rate_consume'");
+  assert.ok(dup > 0 && dup < charge, 'duplicate check happens before anything is charged');
+  assert.ok(src.includes("update({ request_id: null })") && !src.includes("ai_request_events').delete()"), 'failed requests stay counted in the minute limit');
+  const notify = readFileSync(join(ROOT, 'supabase/functions/notify/index.ts'), 'utf8');
+  assert.ok(notify.includes('telegramMode(') && notify.includes("tgMode === 'send'"), 'Telegram flood guard');
+});
+
+test('1A Edge Functions: one source of truth, dashboard files are generated', () => {
+  for (const n of ['ai-chat', 'notify', 'delete-account']) {
+    const d = readFileSync(join(ROOT, 'supabase/dashboard', n + '.ts'), 'utf8');
+    assert.ok(d.startsWith('// AF STUDIO — Edge Function «' + n + '» — GENERATED') && d.includes('DO NOT EDIT THIS FILE'), n);
+    assert.ok(!d.includes("from '../_shared/"), n + ': shared modules are inlined');
+    const body = readFileSync(join(ROOT, 'supabase/functions', n, 'index.ts'), 'utf8').replace(/^import[^\n]*\n/gm, '').trim();
+    assert.ok(d.includes(body.slice(0, 400)) && d.includes(body.slice(-400)), n + ': dashboard copy contains the current source');
+  }
+});
+
+test('1A dependencies: exact versions, SRI on external scripts, dark theme is the default', () => {
+  const sb = readFileSync(join(ROOT, 'js/lib/supabase.js'), 'utf8');
+  assert.ok(/supabase-js@2\.\d+\.\d+\/\+esm/.test(sb) && !sb.includes('supabase-js@2/+esm'));
+  const lab = readFileSync(join(ROOT, 'js/views/lab.js'), 'utf8');
+  assert.ok(/const V = '\d+\.\d+\.\d+'/.test(lab) && /KH_REV = '[0-9a-f]{40}'/.test(lab) && !lab.includes('@main/') && !lab.includes('/main/Models'));
+  for (const page of ['index.html', 'admin.html']) {
+    const h = readFileSync(join(ROOT, page), 'utf8');
+    for (const m of h.matchAll(/<script\b[^>]*src="https:[^"]+"[^>]*>/g)) assert.ok(/integrity="sha384-/.test(m[0]), page + ': ' + m[0].slice(0, 80));
+    assert.ok(h.includes('<body class="dark af-booting">'), page + ' boots dark');
+  }
+  assert.ok(readFileSync(join(ROOT, 'js/views/moodboard.js'), 'utf8').includes("integrity: 'sha384-"));
+  assert.ok(readFileSync(join(ROOT, 'js/core/theme.js'), 'utf8').includes("|| 'dark'"));
+  assert.ok(!readFileSync(join(ROOT, 'js/auth/access.js'), 'utf8').includes('theme-light'), 'public page follows the theme');
 });
 
 test('3.3 search palette and Recent: ranking, ё/е, merge order', () => {

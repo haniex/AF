@@ -5,7 +5,7 @@
 // generated code is shown and downloadable, never executed.
 // =====================================================================
 import { t, getLang } from '../core/i18n.js';
-import { html, raw, icon, toast, confirmDialog, promptDialog, $, $$, isMobile, reducedMotion } from '../core/ui.js';
+import { html, raw, icon, toast, confirmDialog, promptDialog, uid, $, $$, isMobile, reducedMotion } from '../core/ui.js';
 import { supabase, callFunction } from '../lib/supabase.js';
 import { auth } from '../core/auth.js';
 import { navigate } from '../core/router.js';
@@ -15,7 +15,7 @@ import { setUsage, fetchUsage, fmtDuration } from '../core/ai-usage.js';
 import { mountUsage } from '../components/usage-meter.js';
 import { openSettingsCenter } from '../components/settings-center.js';
 import { renderAnswer, toPlainText, downloadText, safeFileName, extFor } from '../core/ai-render.js';
-import { OUTPUT_TYPES, SCOPES, AF_ONLY, groupByDate, filterConversations, effectiveScope, safeSourceUrl } from '../core/ai-chat-utils.js';
+import { OUTPUT_TYPES, SCOPES, AF_ONLY, groupByDate, filterConversations, effectiveScope, safeSourceUrl, requestIdFor, UNCERTAIN_ERRORS, saveStatus } from '../core/ai-chat-utils.js';
 
 export { OUTPUT_TYPES, groupByDate, filterConversations, effectiveScope };
 
@@ -284,6 +284,7 @@ export async function render(el, { params }) {
     return html`<article class="ax-msg ax-msg--ai" data-i="${i}">
       <div class="ax-answer af-md">${r.html}</div>
       ${m.truncated ? html`<p class="ax-note">${t('ax.truncated')}</p>` : ''}
+      ${m.unsaved ? html`<p class="ax-note ax-note--warn">${t('ax.notSavedNote')}</p>` : ''}
       ${sourcesHtml(m.sources)}
       <div class="ax-tools">
         <button type="button" data-act="copy">${icon('copy')}<span>${t('common.copy')}</span></button>
@@ -384,9 +385,11 @@ export async function render(el, { params }) {
     const searching = web && webAdmin && effectiveScope(mode, scope) === 'general';
     body.insertAdjacentHTML('beforeend', `<div class="ax-msg ax-msg--ai" data-typing><div class="ax-typing" aria-label="${t('ai.thinking')}"><i></i><i></i><i></i>${searching ? `<span>${t('ax.thinkingWeb')}</span>` : ''}</div></div>`);
   };
+  let lastFailed = null; // Phase 1A: {q, conv, id} of a request whose outcome is unknown (network error)
   async function send({ regen = false } = {}) {
     const q = ta.value.trim();
     if (!q || busy || blocked) return;
+    const requestId = requestIdFor(lastFailed, q, ephemeral ? null : conversationId, uid);
     busy = true; sendBtn.disabled = true;
     const snapshot = messages.slice();
     if (!messages.length) body.innerHTML = '';
@@ -402,16 +405,26 @@ export async function render(el, { params }) {
       if (!ephemeral && conversationId) payload.conversation_id = conversationId;
       if (regen && !ephemeral && conversationId) payload.regenerate = true;
       if (ephemeral) payload.history = messages.slice(0, -1).slice(-12).map((m) => ({ role: m.role, content: String(m.content).slice(0, 8000) }));
+      payload.request_id = requestId;
       const res = await callFunction('ai-chat', payload);
+      lastFailed = null;
+      const status = saveStatus(res);
       if (res.quota) setUsage(res.quota); else fetchUsage();
       const srcMeta = res.web && (res.web.sources?.length || res.web.queries?.length) ? { items: res.web.sources || [], queries: res.web.queries || [] } : null;
       if (res.web?.notice && payload.web) {
         toast(t(res.web.notice === 'search_quota' ? 'ax.webQuota' : 'ax.webUnavailable') + (res.web.detail ? ` [${res.web.detail}]` : ''), 'info', 9000);
       }
-      if (res.ephemeral || !res.conversation_id) {
+      if (status === 'not_saved') {
+        // the answer is shown, but honestly marked: it is NOT in the history
+        if (res.conversation_id && !conversationId) { conversationId = res.conversation_id; history.replaceState(null, '', '#/ai/' + conversationId); }
+        messages = [...messages, { role: 'assistant', content: res.reply, truncated: res.truncated, sources: srcMeta, unsaved: true }];
+        messages[messages.length - 2].unsaved = true;
+        paint(); toast(t('ax.notSaved'), 'err', 12000);
+      } else if (res.ephemeral || !res.conversation_id) {
         messages = [...messages, { role: 'assistant', content: res.reply, truncated: res.truncated, sources: srcMeta }];
         paint();
       } else {
+        if (status === 'kept_old') toast(t('ax.keptOld'), 'info', 9000);
         const isNew = !conversationId;
         conversationId = res.conversation_id;
         if (isNew) history.replaceState(null, '', '#/ai/' + conversationId);
@@ -422,12 +435,24 @@ export async function render(el, { params }) {
       }
     } catch (e) {
       const code = e.code || 'generic';
-      messages = snapshot; $('[data-typing]', body)?.remove();
+      $('[data-typing]', body)?.remove();
+      lastFailed = UNCERTAIN_ERRORS.includes(code) ? { q, conv: ephemeral ? null : conversationId, id: requestId } : null;
+      if (code === 'duplicate_request') {
+        // the first attempt reached the server: show what is actually stored instead of answering twice
+        lastFailed = null; ta.value = ''; autosize();
+        toast(t('ax.duplicate'), 'info', 7000);
+        if (conversationId) await loadConversation();
+        else { await loadList(); if (conversations[0]) navigate('/ai/' + conversations[0].id); else { messages = snapshot; paint(); } }
+        return;
+      }
+      messages = snapshot;
+      if (regen && conversationId && !ephemeral) loadConversation(); // the previous answer is still on the server
+
       const known = ['ai_disabled', 'ai_not_configured', 'daily_limit', 'rate_limited', 'provider_busy', 'provider_quota', 'provider_error', 'provider_timeout', 'too_long', 'network', 'server_config', 'bad_output_type', 'bad_scope', 'bad_mode'];
       const key = known.includes(code) ? (code.startsWith('bad_') ? 'ax.err.' + code : 'errors.' + code) : 'errors.generic';
       const tech = key === 'errors.generic' || key === 'errors.server_config' || ((code === 'provider_busy' || code === 'provider_error' || code === 'provider_quota') && e.detail) ? ` [${e.status || ''} ${code}${e.detail ? ': ' + e.detail : ''}]` : '';
       if (e.details?.quota) setUsage(e.details.quota); else if (['daily_limit', 'rate_limited', 'ai_disabled'].includes(code)) fetchUsage();
-      toast(t(key, { limit: e.details?.limit || '' }) + tech + (e.details?.refunded ? ' ' + t('usage.refunded') : ''), 'err', code === 'rate_limited' ? 5000 : 12000);
+      toast(t(key, { limit: e.details?.limit || '' }) + tech + (e.details?.refunded ? ' ' + t('usage.refunded') : '') + (lastFailed ? ' ' + t('ax.networkRetry') : ''), 'err', code === 'rate_limited' ? 5000 : 12000);
       ta.value = q; autosize(); paint(); // the question is never lost
     } finally { busy = false; sendBtn.disabled = !!blocked; ta.focus(); }
   }
@@ -439,8 +464,16 @@ export async function render(el, { params }) {
   }
   async function handoff() {
     if (!conversationId || !(await confirmDialog(t('ai.handoff'), t('ai.handoffConfirm')))) return;
-    try { const r = await callFunction('ai-chat', { action: 'handoff', conversation_id: conversationId, lang: getLang() }); toast(t('ai.handoffDone'), 'ok', 5000); navigate('/messages/' + r.thread_id); }
-    catch (err) { toast(t('errors.' + (err.code || 'generic')), 'err'); }
+    try {
+      const r = await callFunction('ai-chat', { action: 'handoff', conversation_id: conversationId, lang: getLang() });
+      toast(t(r.duplicate ? 'ax.handoffAlready' : 'ai.handoffDone'), r.duplicate ? 'info' : 'ok', 6000);
+      navigate('/messages/' + r.thread_id);
+    } catch (err) {
+      if (err.code === 'handoff_limited') {
+        const after = err.details?.retry_after ? fmtDuration(err.details.retry_after, getLang()) : '—';
+        toast(t('ax.handoffLimited', { time: after }), 'err', 9000);
+      } else toast(t(['network', 'not_found'].includes(err.code) ? 'errors.' + err.code : 'errors.generic'), 'err');
+    }
   }
 
   const autosize = () => { ta.style.height = 'auto'; ta.style.height = Math.min(ta.scrollHeight, 220) + 'px'; };

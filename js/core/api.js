@@ -149,6 +149,44 @@ export const listNotifications = async (limit = 30) =>
   must(await supabase.from('notifications').select('*').eq('user_id', auth.user.id).order('created_at', { ascending: false }).limit(limit));
 export const markNotificationsRead = (ids = null) => supabase.rpc('mark_notifications_read', { p_ids: ids });
 
+// Phase 1A: exact counters (not limited to the last N rows shown in a list)
+export const listUnreadNotifications = async (limit = 200) =>
+  must(await supabase.from('notifications').select('*').eq('user_id', auth.user.id).is('read_at', null)
+    .order('created_at', { ascending: false }).limit(limit));
+export async function countUnreadNotifications() {
+  const { count, error } = await supabase.from('notifications').select('id', { count: 'exact', head: true })
+    .eq('user_id', auth.user.id).is('read_at', null);
+  if (error) throw error;
+  return count || 0;
+}
+/** Unread messages addressed to the current user: studio → client, or client → studio for an admin. */
+export async function countUnreadMessages() {
+  let q = supabase.from('messages').select('id, threads!inner(client_id)', { count: 'exact', head: true }).is('read_at', null);
+  q = auth.isAdmin ? q.eq('from_admin', false) : q.eq('threads.client_id', auth.user.id).eq('from_admin', true);
+  const { count, error } = await q;
+  if (error) throw error;
+  return count || 0;
+}
+/** Threads of the client that contain unread studio messages. */
+export async function unreadThreadIds() {
+  const { data, error } = await supabase.from('messages').select('thread_id, threads!inner(client_id)')
+    .eq('threads.client_id', auth.user.id).eq('from_admin', true).is('read_at', null).limit(1000);
+  if (error) throw error;
+  return new Set((data || []).map((m) => m.thread_id));
+}
+/**
+ * Mark the current user's unread `message` notifications of one thread as read.
+ * Uses the existing RPC mark_notifications_read(ids), which only touches rows of auth.uid().
+ * Returns the number of notifications marked.
+ */
+export async function markThreadNotificationsRead(threadId) {
+  const { data, error } = await supabase.from('notifications').select('id').eq('user_id', auth.user.id)
+    .eq('type', 'message').is('read_at', null).eq('payload->>thread_id', threadId).limit(200);
+  if (error || !data?.length) return 0;
+  const { error: e2 } = await markNotificationsRead(data.map((r) => r.id));
+  return e2 ? 0 : data.length;
+}
+
 // ---------------------------------------------------------------- drafts
 export const getDraft = async () => (must(await supabase.from('project_drafts').select('data').eq('user_id', auth.user.id).maybeSingle()) || {}).data || null;
 export const saveDraft = async (data) => must(await supabase.from('project_drafts').upsert({ user_id: auth.user.id, data, updated_at: new Date().toISOString() }));

@@ -1,4 +1,6 @@
-import { createClient } from 'https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2/+esm';
+// Pinned exact version (Phase 1A): a new 2.x release can no longer reach production unreviewed.
+// To update: change the version here, run the smoke test, then deploy.
+import { createClient } from 'https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.119.2/+esm';
 import { CONFIG, isConfigured } from '../config.js';
 
 const REMEMBER_KEY = 'af.remember';

@@ -240,7 +240,7 @@ async function editor(el, id) {
   $('[data-pdf]', el).addEventListener('click', async (e) => {
     const b = e.currentTarget; setBusy(b, true);
     try {
-      await loadScript('https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js');
+      await loadScript('https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js', { integrity: 'sha384-JcnsjUPPylna1s1fvi1u12X5qjY5OL56iySh75FdtrwhO/SWXgMjoVqcKyIIWOLk' });
       const c = await rasterize(state, urls);
       const pdf = new window.jspdf.jsPDF({ orientation: 'landscape', unit: 'px', format: [W, H + 80] });
       pdf.setFontSize(28); pdf.text(state.title || 'Moodboard', 40, 50);
