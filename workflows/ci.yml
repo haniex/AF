@@ -1,6 +1,8 @@
 # =====================================================================
-# AF STUDIO — CI (Phase 1A). Runs on every push and pull request.
+# AF STUDIO — CI (Phase 1A + Phase 1B). Runs on every push and pull request.
 # Read-only: it never deploys the site, never touches Supabase, uses no secrets.
+# Phase 1B adds the job `build`: npm ci (lockfile) → unit tests → Vite build for /AF/ → dist verification.
+# Publishing dist is a separate, manual workflow (.github/workflows/pages.yml).
 # =====================================================================
 name: CI
 
@@ -46,10 +48,53 @@ jobs:
       - name: Dashboard copies of Edge Functions are generated from supabase/functions
         run: node tools/build-edge-dashboard.cjs --check
 
+  build:
+    name: Vite build — production bundle for /AF/
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      # Vite 7 needs Node 20.19+ / 22.12+. Node 22 is the current LTS line.
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Lockfile is committed
+        run: |
+          if [ ! -f package-lock.json ]; then
+            echo "::error::package-lock.json is missing. Run 'npm install' once locally and commit package-lock.json (see docs/PHASE-1B-IMPLEMENTATION-REPORT.md)."
+            exit 1
+          fi
+
+      - name: Install exact dependencies from the lockfile
+        run: npm ci --no-audit --no-fund
+
+      - name: Unit tests (node:test) with the project package.json
+        run: npm test
+
+      - name: Vite build (base /AF/)
+        run: npm run build
+
+      - name: Verify dist — pages, paths, CSS order, CDN imports, no secrets, no server code
+        run: npm run verify:dist
+
+      - name: Keep dist for review (7 days)
+        uses: actions/upload-artifact@v4
+        with:
+          name: dist-${{ github.sha }}
+          path: dist
+          retention-days: 7
+          include-hidden-files: true
+
   edge:
     name: Edge Functions — Deno tests & type check
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    # Phase 1B: the repository now has a package.json (Vite). The Edge Functions use only jsr: and
+    # relative imports, so Deno is told to ignore package.json — behaviour stays exactly as in Phase 1A.
+    env:
+      DENO_NO_PACKAGE_JSON: '1'
     steps:
       - uses: actions/checkout@v4
 
