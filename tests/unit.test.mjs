@@ -1,0 +1,596 @@
+// AF STUDIO — unit tests for pure logic. Run: `node --test tests/` (Node 18+). No dependencies.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+
+// Minimal browser stubs (i18n reads localStorage/document at import time)
+const store = {};
+globalThis.localStorage = { getItem: (k) => store[k] ?? null, setItem: (k, v) => { store[k] = String(v); }, removeItem: (k) => { delete store[k]; } };
+globalThis.document = { documentElement: { lang: 'ru' }, querySelector: () => null, querySelectorAll: () => [] };
+globalThis.window = { matchMedia: () => ({ matches: false }) };
+
+const { html, raw, md, projectNo, initials } = await import('../js/core/ui.js');
+const { t, setLang, DICT } = await import('../js/core/i18n.js');
+const { estimate } = await import('../js/core/pricing.js');
+const { authErrorKey } = await import('../js/core/errors.js');
+const P = await import('../js/core/preferences.js');
+const U = await import('../js/core/ai-usage.js');
+const S = await import('../js/components/settings-index.js');
+const A = await import('../js/core/alerts.js');
+const R = await import('../js/core/ai-render.js');
+const C = await import('../js/core/ai-chat-utils.js');
+const MOB = await import('../js/core/mobile.js');
+const W = await import('../js/data/works.js');
+const WS = await import('../js/core/workspace.js');
+const SU = await import('../js/core/search-utils.js');
+const { readFileSync, readdirSync, statSync } = await import('node:fs');
+const { join, dirname } = await import('node:path');
+const { fileURLToPath } = await import('node:url');
+const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
+
+test('html`` escapes interpolated values (XSS)', () => {
+  const evil = '<img src=x onerror=alert(1)>"\'`';
+  const out = String(html`<p title="${evil}">${evil}</p>`);
+  assert.ok(!out.includes('<img'));
+  assert.ok(out.includes('&lt;img'));
+  assert.equal(String(html`${raw('<b>x</b>')}`), '<b>x</b>');
+});
+
+test('md() renders a safe Markdown subset', () => {
+  const out = String(md('**b** *i*\n- a\n- b\n[l](https://ex.com) `c`'));
+  assert.ok(out.includes('<strong>b</strong>') && out.includes('<ul><li>a</li><li>b</li></ul>') && out.includes('<code>c</code>'));
+  const bad = String(md('<script>x</script> [x](javascript:alert(1))'));
+  assert.ok(!bad.includes('<script') && !bad.includes('href="javascript'));
+});
+
+test('RU and EN dictionaries have identical structure', () => {
+  const flat = (o, p = '') => Object.entries(o).flatMap(([k, v]) => (v && typeof v === 'object' && !Array.isArray(v) ? flat(v, p + k + '.') : [p + k]));
+  assert.deepEqual(flat(DICT.ru).sort(), flat(DICT.en).sort());
+  setLang('en'); assert.equal(t('nav.overview'), 'Overview'); setLang('ru'); assert.equal(t('nav.overview'), 'Обзор');
+});
+
+test('auth errors are mapped to friendly keys, never raw text', () => {
+  assert.equal(authErrorKey({ code: 'invalid_credentials' }), 'errors.invalid_credentials');
+  assert.equal(authErrorKey({ message: 'User already registered' }), 'errors.user_already_exists');
+  assert.equal(authErrorKey({ status: 429 }), 'errors.rate_limited');
+  assert.equal(authErrorKey({ code: 'otp_expired' }), 'errors.link_expired');
+  assert.equal(authErrorKey({ message: 'Failed to fetch' }), 'errors.network');
+  assert.equal(authErrorKey({ message: 'internal db error' }), 'errors.generic');
+});
+
+test('estimate() reproduces the FAQ anchors', () => {
+  const cat = { base_min: 15000, base_max: 25000, included_angles: 3, per_angle: 3000, per_object: 5000, anim_per_sec: 2000, days_min: 3, days_max: 10, currency: 'RUB' };
+  const F = [
+    { id: 'cx', multiplier: 1, time_mult: 1, addon: 0 }, { id: 'dt', multiplier: 1, time_mult: 1, addon: 0 },
+    { id: 'ur', multiplier: 1, time_mult: 1, addon: 0 }, { id: 'rush', multiplier: 1.3, multiplier_max: 1.5, time_mult: 0.6, addon: 0 },
+  ];
+  const base = estimate(cat, F, { complexity: 'cx', detail: 'dt', urgency: 'ur', objects: 1, angles: 3, animation: 0, extras: [] });
+  assert.deepEqual([base.min, base.max, base.daysMin, base.daysMax], [15000, 25000, 3, 10]);
+  const rush = estimate(cat, F, { complexity: 'cx', detail: 'dt', urgency: 'rush', objects: 1, angles: 3, animation: 0, extras: [] });
+  assert.deepEqual([rush.min, rush.max], [19500, 37500]); // +30% … +50%
+});
+
+test('formatters', () => {
+  assert.equal(projectNo(42), 'AF-00042');
+  assert.equal(initials('Александр Фролов'), 'АФ');
+});
+
+
+// =====================================================================
+// AF STUDIO 3.0 — preferences, quota, settings search, alerts, i18n
+// =====================================================================
+const flatKeys = (o, p = '') => Object.entries(o).flatMap(([k, v]) => (v && typeof v === 'object' && !Array.isArray(v) ? flatKeys(v, p + k + '.') : [p + k]));
+
+test('preferences: defaults satisfy their own allowlist (client mirror of af_pref_spec)', () => {
+  for (const cat of P.CATEGORIES) {
+    assert.deepEqual(Object.keys(P.DEFAULT_PREFERENCES[cat]).sort(), Object.keys(P.SPEC[cat]).sort(), cat);
+    for (const [k, v] of Object.entries(P.DEFAULT_PREFERENCES[cat])) assert.ok(P.validValue(P.SPEC[cat][k], v), `${cat}.${k}`);
+  }
+  assert.equal(P.DEFAULT_PREFERENCES.notifications.ai.in_app, false);
+  assert.equal(P.DEFAULT_PREFERENCES.notifications.platform_news.email, false);
+  assert.equal(P.DEFAULT_PREFERENCES.notifications.messages.email, true);
+  assert.equal(P.DEFAULT_PREFERENCES.ai.use_project_context, false);
+});
+
+test('preferences: SQL spec/defaults in the migration match the JS module', () => {
+  const sql = readFileSync(join(ROOT, 'supabase/migrations/20261126000001_user_preferences.sql'), 'utf8');
+  const grab = (fn) => JSON.parse(sql.split(`function public.${fn}()`)[1].split("$$")[1].trim().replace(/^select\s+'/, '').replace(/'::jsonb$/, ''));
+  const spec = grab('af_pref_spec'); const defs = grab('af_pref_defaults');
+  for (const cat of P.CATEGORIES) {
+    assert.deepEqual(Object.keys(spec[cat]).sort(), Object.keys(P.SPEC[cat]).sort(), 'spec ' + cat);
+    for (const k of Object.keys(spec[cat])) assert.deepEqual(spec[cat][k], P.SPEC[cat][k], `spec ${cat}.${k}`);
+    assert.deepEqual(defs[cat], JSON.parse(JSON.stringify(P.DEFAULT_PREFERENCES[cat])), 'defaults ' + cat);
+  }
+});
+
+test('preferences: validatePatch rejects unknown categories, keys and values', () => {
+  assert.equal(P.validatePatch('security', { role: 'admin' }).error, 'unknown_category');
+  assert.equal(P.validatePatch('appearance', { role: 'admin' }).error, 'unknown_key');
+  assert.equal(P.validatePatch('appearance', { is_admin: true }).error, 'unknown_key');
+  assert.equal(P.validatePatch('appearance', { text_scale: 150 }).error, 'invalid_value');
+  assert.equal(P.validatePatch('appearance', { text_scale: '110' }).error, 'invalid_value');
+  assert.equal(P.validatePatch('appearance', { density: 'tiny' }).error, 'invalid_value');
+  assert.equal(P.validatePatch('ai', { save_history: 'yes' }).error, 'invalid_value');
+  assert.equal(P.validatePatch('notifications', { messages: { push: true } }).error, 'invalid_value');
+  assert.equal(P.validatePatch('notifications', { quiet_from: '25:00' }).error, 'invalid_value');
+  assert.equal(P.validatePatch('notifications', { quiet_tz: 'Europe/Moscow; drop table' }).error, 'invalid_value');
+  assert.equal(P.validatePatch('ai', {}).error, 'empty_patch');
+  assert.ok(P.validatePatch('appearance', { text_scale: 120, accent: 'bronze' }).ok);
+  assert.ok(P.validatePatch('notifications', { messages: { email: false }, quiet_tz: 'America/Argentina/Buenos_Aires' }).ok);
+});
+
+test('preferences: normalize drops garbage and merges channels one level deep', () => {
+  const n = P.normalizePreferences({ appearance: { text_scale: 999, density: 'compact', evil: 1 }, notifications: { messages: { email: false } }, unknown: {} });
+  assert.equal(n.appearance.text_scale, 100);
+  assert.equal(n.appearance.density, 'compact');
+  assert.ok(!('evil' in n.appearance) && !('unknown' in n));
+  assert.deepEqual(n.notifications.messages, { in_app: true, email: false });
+  const m = P.mergePatch(n, 'notifications', { messages: { in_app: false } });
+  assert.deepEqual(m.notifications.messages, { in_app: false, email: false });
+  assert.deepEqual(n.notifications.messages, { in_app: true, email: false }, 'mergePatch does not mutate');
+});
+
+function fakeServer() {
+  const db = {}; let clock = 1;
+  const row = (uid) => (db[uid] ||= { data: {}, updated_at: `2026-11-26T00:00:00.00000${clock}Z` });
+  const view = (uid) => ({ ...P.normalizePreferences(row(uid).data), updated_at: row(uid).updated_at });
+  return {
+    db, uid: 'u1', fail: null, calls: [],
+    async rpc(name, args) {
+      this.calls.push([name, args]);
+      if (this.fail) { const e = this.fail; this.fail = null; return { data: null, error: e }; }
+      const r = row(this.uid);
+      if (name === 'get_my_preferences') return { data: view(this.uid), error: null };
+      if (name === 'save_my_preferences') {
+        if (args.p_expected && args.p_expected < r.updated_at) return { data: null, error: { message: 'pref_conflict' } };
+        const v = P.validatePatch(args.p_category, args.p_patch); if (!v.ok) return { data: null, error: { message: v.error } };
+        const merged = P.mergePatch(P.normalizePreferences(r.data), args.p_category, args.p_patch);
+        r.data[args.p_category] = merged[args.p_category]; clock++; r.updated_at = `2026-11-26T00:00:00.00000${clock}Z`;
+        return { data: view(this.uid), error: null };
+      }
+      if (name === 'reset_my_preferences') { r.data[args.p_category] = {}; clock++; r.updated_at = `2026-11-26T00:00:00.00000${clock}Z`; return { data: view(this.uid), error: null }; }
+      return { data: null, error: { code: 'PGRST202', message: 'Could not find the function' } };
+    },
+  };
+}
+
+test('preferences: load → partial save → reset one category → reload', async () => {
+  const srv = fakeServer(); P.__setRpc((n, a) => srv.rpc(n, a));
+  P.clearPreferences();
+  await P.loadPreferences('u1');
+  assert.equal(P.preferencesState().loaded, true);
+  await P.savePreferences('appearance', { density: 'compact' });
+  await P.savePreferences('workspace', { page_size: 48 });
+  assert.equal(P.getPreferences().appearance.density, 'compact');
+  assert.equal(P.getPreferences().appearance.text_scale, 100, 'other keys untouched');
+  await P.resetPreferences('appearance');
+  assert.equal(P.getPreferences().appearance.density, 'comfortable');
+  assert.equal(P.getPreferences().workspace.page_size, 48, 'reset of one category keeps the others');
+  P.clearPreferences(); await P.loadPreferences('u1'); // "after reload"
+  assert.equal(P.getPreferences().workspace.page_size, 48);
+});
+
+test('preferences: network error rolls back and reports a code (no false "saved")', async () => {
+  const srv = fakeServer(); P.__setRpc((n, a) => srv.rpc(n, a));
+  P.clearPreferences(); await P.loadPreferences('u1');
+  srv.fail = { message: 'Failed to fetch' };
+  await assert.rejects(P.savePreferences('appearance', { contrast: 'high' }), (e) => e.code === 'network');
+  assert.equal(P.getPreferences().appearance.contrast, 'standard');
+  await assert.rejects(P.savePreferences('appearance', { contrast: 'ultra' }), (e) => e.code === 'invalid');
+});
+
+test('preferences: conflict from another device — re-applies only untouched keys', async () => {
+  const srv = fakeServer(); P.__setRpc((n, a) => srv.rpc(n, a));
+  P.clearPreferences(); await P.loadPreferences('u1');
+  // other device changes density
+  srv.db.u1.data.appearance = { ...P.DEFAULT_PREFERENCES.appearance, density: 'compact' }; srv.db.u1.updated_at = '2026-11-26T00:00:09Z';
+  await P.savePreferences('appearance', { accent: 'bronze' }); // different key → retried after reload
+  assert.equal(P.getPreferences().appearance.accent, 'bronze');
+  assert.equal(P.getPreferences().appearance.density, 'compact', 'fresher value from the other device kept');
+  srv.db.u1.data.appearance = { ...srv.db.u1.data.appearance, accent: 'platinum' }; srv.db.u1.updated_at = '2026-11-26T00:00:59Z';
+  await assert.rejects(P.savePreferences('appearance', { accent: 'gold' }), (e) => e.code === 'conflict');
+  assert.equal(P.getPreferences().appearance.accent, 'platinum', 'newer data is never overwritten silently');
+});
+
+test('preferences: account switch and logout never leak the previous user', async () => {
+  const srv = fakeServer(); P.__setRpc((n, a) => srv.rpc(n, a));
+  P.clearPreferences(); await P.loadPreferences('u1');
+  await P.savePreferences('workspace', { start_page: 'projects' });
+  srv.uid = 'u2'; await P.loadPreferences('u2');
+  assert.equal(P.getPreferences().workspace.start_page, 'overview');
+  assert.equal(P.preferencesState().uid, 'u2');
+  P.clearPreferences();
+  assert.equal(P.preferencesState().uid, null);
+  assert.equal(globalThis.localStorage.getItem('af.prefs.snap'), null);
+});
+
+test('preferences: missing migration → defaults + not_installed (site stays usable)', async () => {
+  P.__setRpc(async () => ({ data: null, error: { code: 'PGRST202', message: 'Could not find the function public.get_my_preferences' } }));
+  P.clearPreferences(); await P.loadPreferences('u9');
+  assert.equal(P.preferencesState().error, 'not_installed');
+  assert.equal(P.getPreferences().appearance.text_scale, 100);
+});
+
+test('preferences: applyAccountPreferences writes scoped data attributes', () => {
+  const attrs = {}; const style = {};
+  const root = { setAttribute: (k, v) => (attrs[k] = v), style: { setProperty: (k, v) => (style[k] = v), removeProperty: (k) => delete style[k] } };
+  const p = P.mergePatch(P.normalizePreferences({}), 'appearance', { text_scale: 120, sidebar: 'compact', accent: 'bronze' });
+  P.applyAccountPreferences(p, root);
+  assert.equal(attrs['data-af-scale'], '120'); assert.equal(attrs['data-af-sidebar'], 'compact');
+  assert.equal(attrs['data-af-ov-stats'], 'on'); assert.equal(attrs['data-af-reveal'], 'on');
+  assert.equal(style['--af-text-scale'], '1.2');
+});
+
+test('preferences: quiet hours, sorting, notification categories', () => {
+  const np = { quiet_enabled: true, quiet_from: '22:00', quiet_to: '08:00' };
+  assert.equal(P.inQuietHours(np, new Date(2026, 10, 26, 23, 30)), true);
+  assert.equal(P.inQuietHours(np, new Date(2026, 10, 26, 7, 59)), true);
+  assert.equal(P.inQuietHours(np, new Date(2026, 10, 26, 12, 0)), false);
+  assert.equal(P.inQuietHours({ ...np, quiet_enabled: false }, new Date(2026, 10, 26, 23, 30)), false);
+  assert.equal(P.inQuietHours({ quiet_enabled: true, quiet_from: '13:00', quiet_to: '14:00' }, new Date(2026, 10, 26, 13, 30)), true);
+  const pr = [{ title: 'b', status: 'done', updated_at: '2026-01-02', created_at: '2026-01-01' }, { title: 'A', status: 'new', updated_at: '2026-01-03', created_at: '2025-12-01' }];
+  assert.deepEqual(P.sortProjects(pr, 'name_asc').map((x) => x.title), ['A', 'b']);
+  assert.deepEqual(P.sortProjects(pr, 'status').map((x) => x.status), ['new', 'done']);
+  assert.deepEqual(P.sortProjects(pr, 'created_desc').map((x) => x.title), ['b', 'A']);
+  const fl = [{ name: 'f10', size: 5, created_at: '1' }, { name: 'f2', size: 50, created_at: '2' }];
+  assert.deepEqual(P.sortFiles(fl, 'name_asc').map((x) => x.name), ['f2', 'f10']);
+  assert.deepEqual(P.sortFiles(fl, 'size_desc').map((x) => x.size), [50, 5]);
+  assert.equal(P.notificationCategory('review_request'), 'approvals');
+  assert.equal(P.notificationCategory('new_user'), null);
+});
+
+test('alerts: pop-up / sound / browser plan respects categories and quiet hours', () => {
+  const prefs = P.mergePatch(P.normalizePreferences({}), 'notifications', { sound: true, browser: true, messages: { in_app: false } });
+  const noon = new Date(2026, 10, 26, 12, 0);
+  assert.deepEqual(A.alertPlan({ type: 'message' }, prefs, { now: noon }), { category: 'messages', quiet: false, toast: false, sound: false, browser: false });
+  const pl = A.alertPlan({ type: 'project_status' }, prefs, { now: noon, hidden: true, permission: 'granted' });
+  assert.equal(pl.toast && pl.sound && pl.browser, true);
+  assert.equal(A.alertPlan({ type: 'project_status' }, prefs, { now: noon, hidden: false, permission: 'granted' }).browser, false, 'no OS popup when the tab is visible');
+  const quiet = P.mergePatch(prefs, 'notifications', { quiet_enabled: true, quiet_from: '11:00', quiet_to: '13:00' });
+  const q = A.alertPlan({ type: 'project_status' }, quiet, { now: noon, hidden: true, permission: 'granted' });
+  assert.equal(q.quiet && !q.toast && !q.sound && !q.browser, true);
+});
+
+test('ai usage: normalize, levels, live countdowns, formatting', () => {
+  const raw = { enabled: true, daily: { used: 12, limit: 40, remaining: 28, percent: 30, reset_at: '2026-11-27T00:00:00.000Z' }, minute: { used: 6, limit: 6, remaining: 0, retry_after: 18, reset_in: 18, window_seconds: 60 } };
+  const n = U.normalizeUsage(raw);
+  assert.equal(n.daily.remaining, 28); assert.equal(n.minute.retry_after, 18);
+  assert.equal(U.normalizeUsage({ nope: 1 }), null);
+  assert.equal(U.normalizeUsage({ daily: { used: 0, limit: 0 } }).daily.percent, 100, 'daily_limit 0 = nothing available, never unlimited');
+  assert.equal(U.usageLevel(30, 28), 'ok'); assert.equal(U.usageLevel(70, 12), 'warn'); assert.equal(U.usageLevel(92, 3), 'high'); assert.equal(U.usageLevel(100, 0), 'full');
+  const at = Date.parse('2026-11-26T19:41:42Z');
+  const live = U.liveUsage(n, at, at + 10_000);
+  assert.equal(live.minute.retry_after, 8);
+  assert.equal(live.daily.reset_in, Math.round((Date.parse('2026-11-27T00:00:00Z') - at - 10_000) / 1000));
+  const later = U.liveUsage(n, at, at + 61_000);
+  assert.equal(later.minute.used, 0); assert.equal(later.minute.remaining, 6);
+  assert.equal(U.fmtDuration(4 * 3600 + 18 * 60, 'ru'), '4 ч 18 мин');
+  assert.equal(U.fmtDuration(18, 'ru'), '18 сек');
+  assert.equal(U.fmtDuration(65, 'en'), '1 min 5 s');
+});
+
+test('ai usage: a failed refresh never turns into "0 left"', async () => {
+  U.__setCaller(async () => ({ enabled: true, daily: { used: 3, limit: 10, remaining: 7, percent: 30, reset_at: '2026-11-27T00:00:00Z' }, minute: null }));
+  await U.fetchUsage();
+  U.__setCaller(async () => { const e = new Error('network'); e.code = 'network'; throw e; });
+  await U.fetchUsage();
+  assert.equal(U.usageError(), 'network');
+  assert.equal(U.getUsage().daily.remaining, 7);
+  U.clearUsage(); assert.equal(U.getUsage(), null);
+});
+
+test('settings search: synonyms, RU/EN, layout typos, grouping', () => {
+  const top = (q) => S.searchSettings(q).slice(0, 4).map((r) => r.item.id);
+  assert.ok(top('цвет').includes('app.accent') && top('цвет').includes('app.theme'));
+  assert.equal(top('пароль')[0], 'security.password');
+  assert.ok(top('лимит').includes('ai.usage_daily') && top('лимит').includes('ai.usage_minute'));
+  assert.ok(top('3д').includes('app.q3d'));
+  assert.ok(S.searchSettings('анимация').some((r) => r.item.id === 'app.fx'));
+  assert.equal(top('gfhjkm')[0], 'security.password', 'wrong keyboard layout');
+  assert.equal(top('password')[0], 'security.password');
+  assert.deepEqual(S.searchSettings('zzzqqq'), []);
+  const groups = S.groupResults(S.searchSettings('уведомления'));
+  assert.equal(groups[0].category, 'notifications');
+});
+
+test('settings index: every entry is bilingual, unique and in a known category', () => {
+  const cats = new Set(S.SC_CATEGORIES.map((c) => c.id));
+  const ids = new Set();
+  for (const it of S.SETTINGS_INDEX) {
+    assert.ok(!ids.has(it.id), 'duplicate ' + it.id); ids.add(it.id);
+    assert.ok(cats.has(it.category), it.id);
+    for (const k of ['label_ru', 'label_en', 'description_ru', 'description_en']) assert.ok(String(it[k]).trim(), `${it.id}.${k}`);
+    assert.ok(['active', 'device', 'info', 'soon'].includes(it.status));
+    assert.ok(!/@|password=|token/i.test(JSON.stringify(it)), 'no personal values indexed');
+  }
+});
+
+test('i18n: every t() key used by the 3.0 modules exists in RU and EN', () => {
+  const files = ['js/components/settings-center.js', 'js/components/account-menu.js', 'js/components/help.js', 'js/components/usage-meter.js', 'js/app/shell.js', 'js/views/ai.js', 'js/core/ai-render.js', 'js/views/projects.js', 'js/views/files.js', 'js/auth/access.js'];
+  const ru = new Set(flatKeys(DICT.ru)); const en = new Set(flatKeys(DICT.en));
+  const has = (set, key) => set.has(key) || [...set].some((k) => k.startsWith(key + '.')); // arrays/objects
+  for (const f of files) {
+    const src = readFileSync(join(ROOT, f), 'utf8');
+    for (const [, key] of src.matchAll(/\bt\('([\w.]+)'\s*[,)]/g)) { // static keys only (dynamic ones are checked below)
+      if (key.endsWith('.')) continue;
+      assert.ok(has(ru, key), `RU missing ${key} (${f})`); assert.ok(has(en, key), `EN missing ${key} (${f})`);
+    }
+  }
+  for (const p of ['sc.style.', 'sc.alang.', 'sc.density.', 'sc.contrast.', 'sc.cards.', 'sc.sidebar.', 'sc.accent.', 'sc.view.', 'sc.psort.', 'sc.fsort.', 'sc.perm.']) {
+    assert.ok([...ru].some((k) => k.startsWith(p)), p);
+  }
+  for (const v of P.SPEC.appearance.accent) assert.ok(ru.has('sc.accent.' + v) && en.has('sc.accent.' + v));
+  for (const v of P.SPEC.workspace.projects_sort) assert.ok(ru.has('sc.psort.' + v) && en.has('sc.psort.' + v));
+  for (const v of P.SPEC.workspace.files_sort) assert.ok(ru.has('sc.fsort.' + v) && en.has('sc.fsort.' + v));
+});
+
+test('security: the browser bundle never references server-only quota RPCs or secrets', () => {
+  const walk = (d) => readdirSync(d).flatMap((f) => { const p = join(d, f); return statSync(p).isDirectory() ? walk(p) : p.endsWith('.js') ? [p] : []; });
+  for (const f of walk(join(ROOT, 'js'))) {
+    const src = readFileSync(f, 'utf8');
+    assert.ok(!/ai_rate_consume|ai_refund|ai_consume|service_role|sb_secret_|GEMINI_API_KEY\s*=/.test(src.replace(/\/\/.*$/gm, '')), 'server-only reference in ' + f);
+    assert.ok(!/from\('ai_settings'\)/.test(src) || f.includes(join('js', 'admin')), 'ai_settings read outside admin: ' + f);
+  }
+});
+
+
+// =====================================================================
+// AF AI 3.1 — rendering, export, history helpers, server prompt contract
+// =====================================================================
+test('ai render: code blocks are highlighted but always escaped (no XSS, nothing executable)', () => {
+  const evil = 'Here:\n```html\n<script>alert(1)</script><img src=x onerror=alert(2)>\n```\nand <b>bold</b> `x<y`';
+  const { html: out, blocks } = R.renderAnswer(evil);
+  const s = String(out);
+  assert.ok(!/<script|<img|<b>/i.test(s), 'raw tags must never pass through');
+  assert.ok(s.includes('&lt;script') && s.includes('class="ax-code"'));
+  assert.equal(blocks.length, 1); assert.equal(blocks[0].lang, 'html');
+  assert.ok(blocks[0].code.includes('<script>alert(1)</script>'), 'raw code kept for copy/download');
+  const js = R.highlight('const a = "x"; // note\nreturn 42;', 'javascript');
+  assert.ok(js.includes('<span class="tk-k">const</span>') && js.includes('<span class="tk-s">&quot;x&quot;</span>') && js.includes('<span class="tk-c">// note</span>') && js.includes('<span class="tk-n">42</span>'));
+  assert.ok(R.highlight('SELECT * FROM t WHERE id = 1', 'sql').includes('<span class="tk-k">SELECT</span>'));
+  assert.equal(R.highlight('<b>"q"</b>', 'unknownlang'), '&lt;b&gt;&quot;q&quot;&lt;/b&gt;');
+});
+
+test('ai render: unterminated fence, tables, blockquotes', () => {
+  const parts = R.splitBlocks('intro\n```py\nprint(1)\n');
+  assert.deepEqual(parts.map((p) => p.type), ['text', 'code']); assert.equal(parts[1].open, true);
+  const t = String(R.renderAnswer('| A | B |\n|---|:-:|\n| 1 | **2** |\n\n> quote').html);
+  assert.ok(t.includes('<table>') && t.includes('<th>A</th>') && t.includes('<strong>2</strong>') && t.includes('<blockquote>'));
+});
+
+test('ai export: extension allowlist, safe file names, plain text', () => {
+  assert.equal(R.extFor('python'), 'py'); assert.equal(R.extFor('tsx'), 'ts'); assert.equal(R.extFor('HTML'), 'html');
+  assert.equal(R.extFor('bash'), 'txt', 'not in allowlist → .txt'); assert.equal(R.extFor('exe'), 'txt'); assert.equal(R.extFor(''), 'txt');
+  const f = R.safeFileName('../../Мой <план>: запуск?', 'md');
+  assert.match(f, /^af-ai-[\p{L}\p{N}-]+-\d{4}-\d{2}-\d{2}\.md$/u); assert.ok(!f.includes('/') && !f.includes('..') && !f.includes('<'));
+  assert.ok(R.safeFileName('x', 'exe').endsWith('.txt'));
+  const txt = R.toPlainText('# Title\n**bold** and `code`\n```js\nlet a = 1;\n```');
+  assert.ok(txt.startsWith('Title') && txt.includes('bold and code') && txt.includes('let a = 1;') && !txt.includes('```'));
+});
+
+test('ai chat utils: date groups, search, effective scope', () => {
+  const now = new Date(2026, 10, 26, 22, 0);
+  const iso = (d) => d.toISOString();
+  const list = [
+    { id: 1, title: 'Сегодня', updated_at: iso(new Date(2026, 10, 26, 9)) },
+    { id: 2, title: 'Вчера ёлка', updated_at: iso(new Date(2026, 10, 25, 23)) },
+    { id: 3, title: 'Неделя', updated_at: iso(new Date(2026, 10, 21)) },
+    { id: 4, title: 'Месяц', updated_at: iso(new Date(2026, 10, 2)) },
+    { id: 5, title: 'Давно', updated_at: iso(new Date(2025, 0, 1)) },
+  ];
+  assert.deepEqual(C.groupByDate(list, now).map((g) => g.key), ['today', 'yesterday', 'week', 'month', 'older']);
+  assert.deepEqual(C.filterConversations(list, 'ЕЛКА').map((c) => c.id), [2]);
+  assert.equal(C.filterConversations(list, '').length, 5);
+  assert.equal(C.effectiveScope('chat', 'general'), 'general');
+  assert.equal(C.effectiveScope('create', 'af_studio'), 'af_studio');
+  assert.equal(C.effectiveScope('brief', 'general'), 'af_studio');
+  assert.equal(C.effectiveScope('estimate', 'general'), 'af_studio');
+  assert.equal(C.effectiveScope('chat', 'hacker'), 'general');
+});
+
+test('ai server contract: output types, scopes and prompts (ai-chat source)', () => {
+  const src = readFileSync(join(ROOT, 'supabase/functions/ai-chat/index.ts'), 'utf8');
+  const dash = readFileSync(join(ROOT, 'supabase/dashboard/ai-chat.ts'), 'utf8');
+  const types = JSON.parse(src.match(/export const OUTPUT_TYPES: OutputType\[\] = (\[[^\]]+\])/)[1].replace(/'/g, '"'));
+  assert.deepEqual(types, C.OUTPUT_TYPES, 'client and server output types match');
+  for (const ty of types) assert.ok(new RegExp(`\\b${ty}: \\{ en:`).test(src), 'instruction for ' + ty);
+  assert.ok(/MODES: Mode\[\] = \['chat', 'create', 'brief', 'estimate', 'builder_hint', 'moodboard'\]/.test(src), 'old modes kept + create');
+  assert.ok(src.includes("return json(req, { error: 'bad_output_type' }, 400)") && src.includes("return json(req, { error: 'bad_scope' }, 400)"));
+  const general = src.split('general: {')[1].split('af: {')[0];
+  assert.ok(!/ONLY the knowledge base|ТОЛЬКО из базы/.test(general), 'general prompt is not limited to the AF knowledge base');
+  assert.ok(/NOT limited to AF STUDIO/.test(general) && /Never claim that you ran code/.test(general));
+  const webBlock = src.split('web: {')[1].split('create: {')[0];
+  assert.ok(/Google Search tool/.test(webBlock) && /no internet access in this request/.test(webBlock), 'web on/off instructions exist');
+  assert.ok(src.includes("if (scope === 'af_studio') kb = await loadKnowledge(db, lang);"), 'AF knowledge loaded only for the AF scope');
+  assert.ok(/const scope: Scope = AF_MODES\.includes\(mode\) \? 'af_studio' : requested;/.test(src));
+  assert.ok(src.indexOf("ai_rate_consume") < src.indexOf("ai_consume', {") && src.includes('await refund(db, uid, day)'), 'every mode is rate-limited before the daily reservation');
+  assert.ok(/if \(mode === 'create'\) return Math\.min\(MAX_OUTPUT_TOKENS, style === 'concise' \? 2400 : 3500\)/.test(src));
+  assert.ok(dash.includes('buildSystem') && dash.includes("createClient") && !dash.includes("from '../_shared/util.ts'"), 'dashboard single-file version is in sync');
+});
+
+test('auth: recovery via token_hash / 6-digit code is wired', () => {
+  const auth = readFileSync(join(ROOT, 'js/core/auth.js'), 'utf8');
+  const acc = readFileSync(join(ROOT, 'js/auth/access.js'), 'utf8');
+  assert.ok(auth.includes("verifyOtp({ token_hash: tokenHash, type: otpType })") && auth.includes("type: 'recovery' })"));
+  assert.ok(auth.includes('recoveryFailed'));
+  assert.ok(acc.includes('resetCode: viewResetCode') && acc.includes("kind === 'resetCode'"));
+  const tpl = readFileSync(join(ROOT, 'supabase/email-templates/reset-password.html'), 'utf8');
+  assert.ok(tpl.includes('{{ .TokenHash }}') && tpl.includes('type=recovery') && tpl.includes('{{ .Token }}'));
+  const shell = readFileSync(join(ROOT, 'js/app/shell.js'), 'utf8');
+  assert.ok(!/path: '\/settings'/.test(shell), 'Settings is no longer a sidebar item');
+});
+
+
+// =====================================================================
+// AF AI 3.2 — web search, sources, theme files, favicon
+// =====================================================================
+test('ai web: search tool is added only for the general scope and can be disabled by admin/user', () => {
+  const src = readFileSync(join(ROOT, 'supabase/functions/ai-chat/index.ts'), 'utf8');
+  assert.ok(src.includes("const useWeb = scope === 'general' && s.web_search !== false && body.web !== false;"));
+  assert.ok(src.includes("...(withWeb ? { tools: [{ google_search: {} }] } : {})"));
+  assert.ok(src.includes('res = await call(false);'), 'falls back to an answer without search if the tool is rejected');
+  assert.ok(src.includes("[400, 403, 429].includes(res.status)") && src.includes("webNotice = res.status === 429 ? 'search_quota' : 'search_unavailable'"), 'search quota (429) no longer breaks the answer');
+  assert.ok(src.includes("replace(/AIza[\\w-]{20,}/g, '***')"), 'API keys are masked in error details');
+  assert.ok(src.includes('export function isQuotaExhausted') && src.includes("failure = { code: 'provider_quota', status: 502 };"), 'exhausted Google quota is reported as provider_quota, not overload');
+  assert.ok(src.includes('export function extractGrounding') && src.includes("if (sources.length >= 8) break;"));
+  assert.ok(/if \(!\/\^https:\\\/\\\/\/i\.test\(url\)/.test(src), 'only https sources are accepted');
+  const mig = readFileSync(join(ROOT, 'supabase/migrations/20261126000004_ai_web.sql'), 'utf8');
+  assert.ok(mig.includes('add column if not exists web_search boolean not null default true') && mig.includes('add column if not exists sources jsonb'));
+});
+
+test('ai web: source links are sanitized on the client', () => {
+  assert.equal(C.safeSourceUrl('https://vertexaisearch.cloud.google.com/grounding-api-redirect/abc'), 'https://vertexaisearch.cloud.google.com/grounding-api-redirect/abc');
+  assert.equal(C.safeSourceUrl('javascript:alert(1)'), '');
+  assert.equal(C.safeSourceUrl('http://insecure.example'), '');
+  assert.equal(C.safeSourceUrl('https://x.y/"><script>'), '');
+  assert.equal(C.safeSourceUrl(null), '');
+});
+
+test('3.3 design system: one token file, quiet scrollbars, focus, every page links the same layers', () => {
+  const tok = readFileSync(join(ROOT, 'css/tokens.css'), 'utf8');
+  for (const v of ['#FFFFFF', '#FAFAF9', '#F3F3F1', '#171717', '#737370', '#A0A09B', '#E8E8E6', '#9B795A']) assert.ok(tok.includes(v), 'palette ' + v);
+  for (const v of ['--fs-12', '--fs-14', '--fs-16', '--fs-24', '--fs-36', '--fs-64', '--r-4', '--r-8']) assert.ok(tok.includes(v + ':'), v);
+  const base = readFileSync(join(ROOT, 'css/base.css'), 'utf8');
+  assert.ok(base.includes('scrollbar-color') && base.includes('::-webkit-scrollbar-thumb') && base.includes(':focus-visible'));
+  const layers = ['css/tokens.css', 'css/base.css', 'css/components.css', 'css/shell.css', 'css/pages.css', 'css/settings.css', 'css/mobile.css'];
+  for (const page of ['index.html', 'admin.html']) {
+    const h = readFileSync(join(ROOT, page), 'utf8');
+    for (const l of layers) assert.ok(h.includes(l), page + ' → ' + l);
+    for (const old of ['styles.css', 'platform.css', 'platform-v2.css', 'settings-center.css', 'scrollbars.css']) assert.ok(!h.includes(old), page + ' still links ' + old);
+  }
+  const ai = readFileSync(join(ROOT, 'css/ai.css'), 'utf8');
+  assert.ok(ai.includes('.ax :is(input, textarea):is(:focus, :focus-visible)') && ai.includes('.ax-light--r') && ai.includes('.ax-light--g'));
+  assert.ok(ai.includes('--ax-bg: var(--bg)'), 'AF AI uses the shared tokens, not its own palette');
+});
+
+test('3.3 design system: no decorative effects, small type scale, few radii, almost no !important', () => {
+  const dir = join(ROOT, 'css');
+  const all = readdirSync(dir).filter((f) => f.endsWith('.css')).map((f) => readFileSync(join(dir, f), 'utf8').replace(/\/\*[\s\S]*?\*\//g, '')).join('\n');
+  assert.equal((all.match(/(linear|radial|conic)-gradient/g) || []).length, 0, 'gradients');
+  assert.ok((all.match(/[;{]\s*backdrop-filter:/g) || []).length <= 1, 'only the public top bar may blur');
+  assert.ok(!/text-shadow|drop-shadow/.test(all), 'no glows');
+  const noBase = readdirSync(dir).filter((f) => f.endsWith('.css') && f !== 'base.css').map((f) => readFileSync(join(dir, f), 'utf8')).join('\n');
+  assert.equal((noBase.match(/!important/g) || []).length, 0, '!important only in base.css (reduced motion, [hidden])');
+  const px = new Set([...all.matchAll(/font-size:\s*(\d+(?:\.\d+)?)px/g)].map((m) => m[1]));
+  assert.ok([...px].every((v) => ['9', '10'].includes(v)), 'font sizes come from tokens, found raw: ' + [...px]);
+  const radii = new Set([...all.matchAll(/border-radius:\s*([^;}]+)/g)].map((m) => m[1].trim()));
+  assert.ok(radii.size <= 16, 'radius values: ' + [...radii].join(' | '));
+  for (const w of ['orb', 'orbit', 'aura', 'gem', 'beam']) assert.ok(!new RegExp('\\.[\\w-]*\\b' + w + '\\b').test(all), 'decorative class .' + w);
+});
+
+test('3.3 copy: no slogans, no decorative English kickers, no invented numbers on the public page', () => {
+  const ru = JSON.stringify(DICT.ru);
+  for (const bad of ['Создавайте. Исследуйте. Воплощайте', 'Ваше творческое пространство готово']) assert.ok(!ru.includes(bad), bad);
+  for (const f of ['views/overview.js', 'views/portfolio.js', 'views/services.js', 'views/projects.js', 'views/lab.js', 'views/messages.js', 'auth/access.js']) {
+    const s = readFileSync(join(ROOT, 'js', f), 'utf8');
+    assert.ok(!s.includes('af-kicker'), f + ' still has a decorative kicker');
+    assert.ok(!/magnetic|tilt\(|countUp|mountAurum/.test(s), f + ' still uses a decorative effect');
+  }
+  const acc = readFileSync(join(ROOT, 'js/auth/access.js'), 'utf8');
+  assert.ok(!/ABOUT\.stats|150\+|98%|24\/7/.test(acc), 'no unverified numbers on the public page');
+  assert.equal(t('pub.title1'), 'Увидеть идею');
+});
+
+test('3.3 public page: only real works from /images, stock image excluded', () => {
+  for (const w of W.WORKS) {
+    assert.ok(w.cover.startsWith('images/') && statSync(join(ROOT, w.cover)).isFile(), w.id + ' cover');
+    for (const g of w.gallery) assert.ok(statSync(join(ROOT, g)).isFile(), w.id + ' ' + g);
+    assert.ok(w.title_ru && w.title_en && w.lead_ru && w.lead_en);
+  }
+  assert.ok(!W.WORKS.some((w) => w.id === 'aether' || /unsplash/.test(w.cover)), 'stock photo is not a work');
+  assert.equal(W.SERVICES.length, 4);
+});
+
+test('3.3 workspace helpers: greeting, attention, activity, recency', () => {
+  assert.equal(WS.greetingKey(3), 'ws.night'); assert.equal(WS.greetingKey(9), 'ws.morning'); assert.equal(WS.greetingKey(14), 'ws.day'); assert.equal(WS.greetingKey(20), 'ws.evening');
+  assert.equal(WS.firstName({ full_name: 'Александр Фролов' }), 'Александр'); assert.equal(WS.firstName(null, 'sasha@x.ru'), 'sasha');
+  const ns = [{ id: 1, type: 'review_request', read_at: null }, { id: 2, type: 'new_user', read_at: null }, { id: 3, type: 'message', read_at: '2026-01-01' }];
+  assert.deepEqual(WS.needsAttention(ns).map((n) => n.id), [1]);
+  const s = WS.byUpdated([{ id: 'a', updated_at: '2026-01-01' }, { id: 'b', updated_at: '2026-03-01' }, { id: 'c', created_at: '2026-02-01' }]);
+  assert.deepEqual(s.map((x) => x.id), ['b', 'c', 'a']);
+  const feed = WS.buildActivity({ notifications: [{ created_at: '2026-01-02', payload: { thread_id: 't1' } }], threads: [{ id: 't1', last_message_at: '2026-01-03' }, { id: 't2', last_message_at: '2026-01-01' }], files: [{ created_at: '2026-01-04' }] });
+  assert.deepEqual(feed.map((i) => i.kind), ['file', 'notif', 'thread'], 'thread already covered by a notification is not duplicated');
+});
+
+test('3.3 search palette and Recent: ranking, ё/е, merge order', () => {
+  const items = [{ title: 'Aurora Residence', sub: 'Проект' }, { title: 'Ёлка', sub: 'файл' }, { title: 'Neon Drift', sub: 'aurora variant' }];
+  assert.deepEqual(SU.rankItems(items, 'aurora').map((x) => x.title), ['Aurora Residence', 'Neon Drift']);
+  assert.deepEqual(SU.rankItems(items, 'елка').map((x) => x.title), ['Ёлка']);
+  assert.equal(SU.rankItems(items, 'zzz').length, 0);
+  assert.equal(SU.rankItems(items, '', 2).length, 2);
+  const rows = SU.mergeRecent({ projects: [{ id: 'p', title: 'P', number: 7, status: 'review', updated_at: '2026-01-02' }], files: [{ id: 'f', name: 'r.jpg', created_at: '2026-01-03', project_id: 'p' }], chats: [{ id: 'c', title: 'Chat', updated_at: '2026-01-01' }] });
+  assert.deepEqual(rows.map((r) => r.kind), ['file', 'project', 'chat']);
+  assert.equal(rows[0].href, '#/projects/p?tab=files');
+});
+
+test('3.3 navigation: Notion-like groups, every item is routed and translated', () => {
+  const shell = readFileSync(join(ROOT, 'js/app/shell.js'), 'utf8'); const main = readFileSync(join(ROOT, 'js/main.js'), 'utf8');
+  const paths = [...shell.slice(shell.indexOf('export const NAV'), shell.indexOf('const MOBILE_TABS')).matchAll(/path: '([^']+)', key: '([^']+)'/g)];
+  assert.ok(paths.length >= 14);
+  for (const [, p, k] of paths) {
+    assert.ok(main.includes(`['${p}',`), 'route ' + p);
+    assert.notEqual(t('nav.' + k), 'nav.' + k); setLang('en'); assert.notEqual(t('nav.' + k), 'nav.' + k); setLang('ru');
+  }
+  for (const g of ['gWorkspace', 'gStudio', 'gWork', 'gTools']) assert.notEqual(t('nav.' + g), 'nav.' + g);
+  assert.ok(shell.includes("e.key === 'k'") && shell.includes('openPalette'), 'Ctrl+K search');
+  const lab = readFileSync(join(ROOT, 'js/views/lab.js'), 'utf8');
+  assert.ok(lab.includes("t('lab.ownGroup')") && lab.includes("t('lab.demoGroup')"), '3D Lab separates studio models from demo models');
+});
+
+test('favicon: files exist and are linked with paths relative to the repository folder', () => {
+  const svg = readFileSync(join(ROOT, 'favicon.svg'), 'utf8');
+  assert.ok(svg.startsWith('<svg') && svg.includes('viewBox="0 0 64 64"') && !/<script|<text/i.test(svg));
+  const png = (f) => readFileSync(join(ROOT, f));
+  const size = (b) => [b.readUInt32BE(16), b.readUInt32BE(20)];
+  assert.deepEqual(size(png('favicon-16x16.png')), [16, 16]);
+  assert.deepEqual(size(png('favicon-32x32.png')), [32, 32]);
+  assert.deepEqual(size(png('apple-touch-icon.png')), [180, 180]);
+  for (const page of ['index.html', 'admin.html', 'project.html']) {
+    const h = readFileSync(join(ROOT, page), 'utf8');
+    assert.ok(h.includes('<link rel="icon" href="favicon.svg" type="image/svg+xml" />'), page);
+    assert.ok(h.includes('href="apple-touch-icon.png"') && !/href="\/favicon/.test(h), page + ': relative paths (work under /AF-STUDIO/)');
+  }
+});
+
+
+// =====================================================================
+// Mobile redesign — static guarantees (layout itself is checked by tests/mobile/mobile.spec.mjs)
+// =====================================================================
+/** top-level CSS rules that are NOT inside an @media / @supports block */
+function topLevelRules(css) {
+  css = css.replace(/\/\*[\s\S]*?\*\//g, '');
+  const out = []; let depth = 0; let buf = '';
+  for (const ch of css) {
+    if (ch === '{') { if (depth === 0) { const head = buf.trim(); if (!/^@(media|supports)/.test(head)) out.push(head); } depth++; buf = ''; }
+    else if (ch === '}') { depth--; buf = ''; }
+    else if (depth === 0) buf += ch;
+  }
+  return out;
+}
+
+test('mobile: css/mobile.css never touches desktop (all rules are inside mobile/touch media queries)', () => {
+  const css = readFileSync(join(ROOT, 'css/mobile.css'), 'utf8');
+  assert.deepEqual(topLevelRules(css), [], 'no top-level rules');
+  const heads = [...css.replace(/\/\*[\s\S]*?\*\//g, '').matchAll(/@media([^{]+)\{/g)].map((m) => m[1].trim());
+  for (const h of heads) assert.ok(/max-width:\s*(860|600|380)px|hover:\s*none/.test(h), 'media query must be mobile/touch only: ' + h);
+  assert.ok(!/body\s*\{[^}]*overflow-x:\s*hidden/.test(css), 'overflow-x: hidden on body would break position: sticky');
+  for (const page of ['index.html', 'admin.html']) assert.ok(readFileSync(join(ROOT, page), 'utf8').includes('css/mobile.css'), page);
+});
+
+test('mobile: keyboard detection', () => {
+  assert.equal(MOB.keyboardOpen(844, 500, true), true);
+  assert.equal(MOB.keyboardOpen(844, 800, true), false, 'small toolbar change is not a keyboard');
+  assert.equal(MOB.keyboardOpen(844, 400, false), false, 'no text field focused');
+  assert.equal(MOB.keyboardOpen(0, 0, true), false);
+});
+
+test('mobile: runtime helpers, 3D Lab limits, file preview are wired', () => {
+  const main = readFileSync(join(ROOT, 'js/main.js'), 'utf8'); const adm = readFileSync(join(ROOT, 'js/admin/main.js'), 'utf8');
+  assert.ok(main.includes('initMobile();') && adm.includes('initMobile();'));
+  const lab = readFileSync(join(ROOT, 'js/views/lab.js'), 'utf8');
+  assert.ok(lab.includes("mobile ? (q === 'low' ? 1 : 1.5) : q === 'high' ? 2 : q === 'medium' ? 1.5 : 1"), 'desktop pixel ratio unchanged, phones capped at 1.5');
+  assert.ok(lab.includes("const sm = q === 'high' && !mobile ? 2048 : mobile ? 512 : 1024;") && lab.includes('pseudoFs(true)') && lab.includes("removeEventListener('keydown', onFsKey)"));
+  const pd = readFileSync(join(ROOT, 'js/views/project-detail.js'), 'utf8');
+  assert.ok(pd.includes("$$('.pr-file__ico img', root)") && pd.includes("f.mime?.startsWith('image/')"));
+  assert.equal(typeof t('lab.hintTouch'), 'string'); assert.notEqual(t('lab.hintTouch'), 'lab.hintTouch');
+  assert.notEqual(t('files.preview', { name: 'x' }), 'files.preview');
+});
