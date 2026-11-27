@@ -102,8 +102,9 @@ function bindShared(el) {
 const FILE_ICON = (f) => (f.mime?.startsWith('image/') ? 'image' : /pdf|word|text|document/.test(f.mime || '') ? 'wx:doc' : 'files');
 
 export async function render(el, ctx = {}) {
-  // Phase 3: the administrator opens his own workspace with #/overview?view=workspace
-  if (ctx.query?.view === 'workspace') return renderClient(el);
+  // Phase 3: Overview is the user's workspace for every account. The studio summary of an administrator
+  // (admin_stats, requests, unanswered threads) opens with #/overview?view=studio.
+  if (ctx.query?.view !== 'studio') return renderClient(el);
   return auth.isAdmin ? renderAdmin(el) : renderClient(el);
 }
 
@@ -167,6 +168,15 @@ async function renderClient(el) {
   const g = $('[data-greet]', el); if (g) g.textContent = bits.join(' · ');
 
   const body = $('[data-ws-body]', el);
+  const openTasks = tasks.filter((x) => x.status !== 'done').length;
+  const kpis = html`<section class="ws-kpis" aria-label="${t('w3.ov.summary')}"><dl class="wxo-kpis__row">
+    <div class="wxo-kpi"><a class="ws-kpi__link" href="#/projects"><dt>${t('w3.ov.k.projects')}</dt><dd class="af-num">${snap.projects.length}</dd></a></div>
+    <div class="wxo-kpi"><a class="ws-kpi__link" href="#/projects"><dt>${t('w3.ov.k.active')}</dt><dd class="af-num">${active.length}</dd></a></div>
+    <div class="wxo-kpi"><a class="ws-kpi__link" href="#/documents"><dt>${t('w3.ov.k.docs')}</dt><dd class="af-num">${docs.length}</dd></a></div>
+    <div class="wxo-kpi"><a class="ws-kpi__link" href="#/files"><dt>${t('w3.ov.k.files')}</dt><dd class="af-num">${files.length}</dd></a></div>
+    <div class="wxo-kpi ${overdue ? 'is-hot' : ''}"><a class="ws-kpi__link" href="#/tasks"><dt>${t('w3.ov.k.tasks')}</dt><dd class="af-num">${openTasks}</dd></a></div>
+  </dl></section>`;
+  const adminLink = auth.isAdmin ? html`<a class="wxo-line wxo-line--act ws-admin-link" href="#/overview?view=studio"><span class="wxo-line__ico is-accent">${icon('admin')}</span><span class="wxo-line__main"><b>${t('w3.ov.studioSummary')}</b><small>${t('w3.ov.studioSummaryHint')}</small></span>${icon('arrowR')}</a>` : '';
   if (!snap.projects.length && !docs.length && !files.length && !tasks.length) {
     body.innerHTML = String(html`<section class="ws-start ws-start--ov">
       <span class="ws-start__ico">${icon('spark')}</span>
@@ -177,6 +187,7 @@ async function renderClient(el) {
         <li><b>${t('w3.ov.step3')}</b><span>${t('w3.ov.step3Text')}</span><button type="button" class="wx-btn" data-create-ov="upload">${icon('upload')}<span>${t('w3.c.upload')}</span></button></li>
         <li><b>${t('w3.ov.step4')}</b><span>${t('w3.ov.step4Text')}</span><button type="button" class="wx-btn" data-create-ov="task">${wxIcon('tasks')}<span>${t('w3.c.newTask')}</span></button></li>
       </ol></section>
+      ${adminLink}
       <div class="wxo-cols"><div class="wxo-main"></div><aside class="wxo-rail">${aiBox()}</aside></div>`);
     $$('[data-create-ov]', body).forEach((b) => b.addEventListener('click', () => runCreate(b.dataset.createOv)));
     bindAiBox(body);
@@ -198,7 +209,7 @@ async function renderClient(el) {
   const rowLink = (href, lead, title, sub, at) => html`<a class="ws-row" href="${href}"><span class="ws-row__main">${lead}<span class="ws-row__txt"><b>${title}</b><small>${sub}</small></span></span><time class="ws-row__meta" title="${fmtDateTime(at)}">${fmtRelative(at)}</time></a>`;
   const favItems = favRows.map((r) => ({ type: r.entity_type, row: entities.get(r.entity_type + ':' + r.entity_id) })).filter((x) => x.row && known(x.row)).slice(0, 8);
 
-  body.innerHTML = String(html`
+  body.innerHTML = String(html`${kpis}${adminLink}
     <section class="wxo-continue" aria-labelledby="wxo-cont-h"><h3 class="wxo-label" id="wxo-cont-h">${t('wx.ov.continue')}</h3>
       <div class="wxo-continue__row">${cont.length ? cont.map(tile) : html`<p class="wxo-note">${t('w3.ov.nothingOpened')}</p>`}</div></section>
     <div class="wxo-cols">
@@ -305,7 +316,7 @@ async function renderAdmin(el) {
       </div>
       <aside class="wxo-rail">
         <section class="wxo-sec wxo-admin-go">
-          <a class="wxo-line wxo-line--act" href="#/overview?view=workspace"><span class="wxo-line__ico">${icon('projects')}</span><span class="wxo-line__main"><b>${t('w3.ov.myWorkspace')}</b><small>${t('w3.ov.myWorkspaceHint')}</small></span>${icon('arrowR')}</a>
+          <a class="wxo-line wxo-line--act" href="#/overview"><span class="wxo-line__ico">${icon('projects')}</span><span class="wxo-line__main"><b>${t('w3.ov.myWorkspace')}</b><small>${t('w3.ov.myWorkspaceHint')}</small></span>${icon('arrowR')}</a>
           <a class="wxo-line wxo-line--act" href="admin.html"><span class="wxo-line__ico is-accent">${icon('admin')}</span><span class="wxo-line__main"><b>${t('ws.openAdmin')}</b><small>${t('wx.space.adminHint')}</small></span>${icon('arrowR')}</a>
         </section>
         ${aiBox()}

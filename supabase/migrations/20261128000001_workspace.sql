@@ -271,15 +271,19 @@ begin
     return new;
   end if;
 
-  if tg_table_name in ('ws_documents','ws_files') and new.folder_id is not null
-     and (tg_op = 'INSERT' or new.folder_id is distinct from old.folder_id or new.project_id is distinct from old.project_id) then
-    select f.project_id, f.workspace_id into fp, fws from public.ws_folders f where f.id = new.folder_id;
-    if fws is distinct from new.workspace_id then raise exception 'bad_folder' using errcode = '42501'; end if;
-    if fp is distinct from new.project_id then
-      if tg_op = 'UPDATE' and new.project_id is distinct from old.project_id and new.folder_id is not distinct from old.folder_id then
-        new.folder_id := null;     -- moved to another project without choosing a folder
-      else
-        new.project_id := fp;      -- placed into a folder → takes the folder's project
+  -- NB: PL/pgSQL resolves every NEW.<field> of an expression when it is prepared, so fields that only some
+  -- tables have are read only inside a branch of their own table (never in the same condition as tg_table_name).
+  if tg_table_name in ('ws_documents','ws_files') then
+    if new.folder_id is not null
+       and (tg_op = 'INSERT' or new.folder_id is distinct from old.folder_id or new.project_id is distinct from old.project_id) then
+      select f.project_id, f.workspace_id into fp, fws from public.ws_folders f where f.id = new.folder_id;
+      if fws is distinct from new.workspace_id then raise exception 'bad_folder' using errcode = '42501'; end if;
+      if fp is distinct from new.project_id then
+        if tg_op = 'UPDATE' and new.project_id is distinct from old.project_id and new.folder_id is not distinct from old.folder_id then
+          new.folder_id := null;     -- moved to another project without choosing a folder
+        else
+          new.project_id := fp;      -- placed into a folder → takes the folder's project
+        end if;
       end if;
     end if;
   end if;

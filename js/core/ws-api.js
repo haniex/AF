@@ -21,7 +21,9 @@ function fail(err, fallback = 'generic') {
   const notInstalled = ['PGRST202', 'PGRST205', '42P01', '42883'].includes(err?.code) || /Could not find the (function|table)|does not exist/i.test(msg);
   e.code = notInstalled ? 'not_installed' : (KNOWN_ERR.find((k) => msg.includes(k)) || (err?.code === '42501' ? 'forbidden' : fallback));
   e.i18n = 'w3.err.' + e.code;
+  e.detail = [err?.code, msg].filter(Boolean).join(' · ').slice(0, 160);
   e.cause = err;
+  if (e.code === 'generic' || e.code === 'not_installed') console.error('[AF workspace]', err);
   return e;
 }
 const must = ({ data, error }) => { if (error) throw fail(error); return data; };

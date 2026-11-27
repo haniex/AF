@@ -89,7 +89,7 @@ export function mountTasks(el, o = {}) {
     return html`<div class="ws-trow ${x.status === 'done' ? 'is-done' : ''}" data-row="${x.id}" data-task="${x.id}">
       <label class="ws-trow__check" title="${t(x.status === 'done' ? 'w3.tk.reopen' : 'w3.tk.complete')}"><input type="checkbox" data-done="${x.id}" ${x.status === 'done' ? 'checked' : ''} aria-label="${t(x.status === 'done' ? 'w3.tk.reopen' : 'w3.tk.complete')}" /></label>
       ${priorityPill(x.priority)}
-      <button type="button" class="ws-trow__title" data-edit="${x.id}">${x.title}</button>
+      <button type="button" class="ws-trow__title" data-edit="${x.id}"><span>${x.title}</span>${x.description ? html`<small>${x.description.slice(0, 140)}</small>` : ''}</button>
       <span class="ws-trow__meta">${meta(x, map)}</span>
       ${starBtn('task', x.id, favs.has('task:' + x.id))}
       <button type="button" class="wx-icon wx-icon--sm" data-menu="${x.id}" aria-label="${t('w3.c.more')}">${icon('more')}</button></div>`;

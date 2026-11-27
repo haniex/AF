@@ -31,7 +31,7 @@ export function errorNote(e) {
   if (e?.code === 'not_installed') return html`<div class="wxo-empty">${icon('lock')}<b>${t('w3.c.notInstalledTitle')}</b><p>${t('w3.c.notInstalled')}</p></div>`;
   return html`<div class="wxo-empty">${icon('refresh')}<b>${t('w3.c.loadError')}</b><p>${t(e?.i18n || 'errors.generic')}</p><button type="button" class="wx-btn" data-reload>${t('common.retry')}</button></div>`;
 }
-export const toastError = (e) => toast(t(e?.i18n || 'errors.generic', { mb: e?.mb }), 'err', 5000);
+export const toastError = (e) => toast(e?.code === 'generic' && e?.detail ? t('w3.err.genericDetail', { detail: e.detail }) : t(e?.i18n || 'errors.generic', { mb: e?.mb }), 'err', 7000);
 
 // ---------------------------------------------------------------- context menu
 let openMenu = null;
@@ -212,7 +212,7 @@ export async function taskDialog(task = null, defaults = {}) {
       read(); v.title = v.title.trim();
       if (!v.title) { $('[name=title]', b).setAttribute('aria-invalid', 'true'); $('[name=title]', b).focus(); return false; }
       const patch = { title: v.title, description: v.description.trim(), status: v.status, priority: v.priority, due_date: v.due_date || null, project_id: v.project_id || null, document_id: v.document_id || null };
-      try { close(task ? await W.updateTask(task.id, patch) : await W.createTask(patch)); } catch (e) { toastError(e); }
+      try { close(task ? await W.updateTask(task.id, patch) : await W.createTask(patch)); } catch (e) { toastError(e); return false; }
       return false;
     },
   }];

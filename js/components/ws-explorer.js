@@ -237,12 +237,14 @@ export function mountExplorer(el, o) {
         <div><dt>${t('w3.fl.uploadedAt')}</dt><dd>${fmtDateTime(f.created_at)}</dd></div>
         ${f.updated_at && f.updated_at !== f.created_at ? html`<div><dt>${t('w3.c.updated')}</dt><dd>${fmtDate(f.updated_at)}</dd></div>` : ''}
       </dl></div>`);
+    const opens = ['pdf', 'png', 'jpg', 'jpeg', 'webp', 'gif', 'avif', 'svg', 'txt', 'md', 'csv', 'json', 'mp3', 'wav', 'm4a', 'mp4', 'mov', 'webm'].includes(f.ext);
     const res = modal({
       title: f.name, body, size: 'lg',
       actions: [
         { label: t('w3.c.trash'), danger: true, value: 'trash' },
         { label: t('w3.c.move'), value: 'move' },
         { label: t('w3.c.rename'), value: 'rename' },
+        ...(opens ? [{ label: t('w3.fl.openTab'), value: 'tab' }] : []),
         { label: t('common.download'), primary: true, value: 'download' },
       ],
     });
@@ -250,6 +252,10 @@ export function mountExplorer(el, o) {
     if (['png', 'jpg', 'jpeg', 'webp', 'gif', 'avif', 'svg'].includes(f.ext)) {
       const url = await W.fileUrl(f);
       const box = $('[data-prev]', body); if (url && box) { box.innerHTML = ''; const img = new Image(); img.alt = f.name; img.src = url; box.appendChild(img); box.classList.add('is-img'); }
+    } else if (['mp3', 'wav', 'm4a', 'mp4', 'mov', 'webm'].includes(f.ext)) {
+      const url = await W.fileUrl(f);
+      const box = $('[data-prev]', body);
+      if (url && box) { box.innerHTML = ''; const m = document.createElement(groupOf(f.ext) === 'media' && ['mp3', 'wav', 'm4a'].includes(f.ext) ? 'audio' : 'video'); m.controls = true; m.preload = 'metadata'; m.src = url; box.appendChild(m); box.classList.add('is-img'); }
     } else if (['txt', 'md', 'csv', 'json'].includes(f.ext) && f.size < 2 * 1048576) {
       const url = await W.fileUrl(f);
       try {
@@ -257,7 +263,9 @@ export function mountExplorer(el, o) {
         const box = $('[data-prev]', body); if (box) { box.innerHTML = ''; const pre = document.createElement('pre'); pre.className = 'ws-info__text'; pre.textContent = txt; box.appendChild(pre); box.classList.add('is-text'); }
       } catch (_) { /* preview is optional */ }
     }
+    if (!opens) { const box = $('[data-prev]', body); if (box) box.insertAdjacentHTML('beforeend', String(html`<p class="ws-info__hint">${t('w3.fl.noPreview')}</p>`)); }
     const act = await res;
+    if (act === 'tab') { const url = await W.fileUrl(f); if (url) window.open(url, '_blank', 'noopener,noreferrer'); }
     if (act === 'download') download(f);
     if (act === 'rename') rename('file', f);
     if (act === 'move') moveItem('file', f);

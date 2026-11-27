@@ -293,7 +293,7 @@ function render() {
         <a href="#${it.path}" data-path="${it.path}">${ico(it.icon)}<span>${t('wx.tab.' + it.key)}</span></a>`)}
       <button type="button" data-open-nav aria-controls="wx-side">${icon('menu')}<span>${t('common.more')}</span><em class="wx-tabdot af-badge--dot" data-badge="messages" hidden></em></button>
     </nav>
-    <input type="file" multiple hidden data-create-file accept=".jpg,.jpeg,.png,.webp,.gif,.avif,.pdf,.txt,.doc,.docx,.zip,.glb,.gltf,.mp4,.mov" />
+    <input type="file" multiple hidden data-create-file />
   </div>`);
 
   $$('[data-pop]', root).forEach((b) => b.addEventListener('click', (e) => { e.stopPropagation(); togglePop(b.dataset.pop, b); }));

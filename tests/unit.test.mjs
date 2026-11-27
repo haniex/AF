@@ -927,6 +927,9 @@ test('Phase 3 database: own tables only, RLS everywhere, private bucket, rollbac
   assert.ok(sql.includes('security invoker') && sql.includes('function public.ws_search'), 'search respects RLS');
   assert.ok(sql.includes("metadata->>'size'") && sql.includes("metadata->>'mimetype'"), 'size and type come from Storage');
   assert.ok(sql.includes('revoke all on public.ws_workspaces') && sql.includes('from anon'), 'anon gets nothing');
+  const fix = readFileSync(join(ROOT, 'supabase/migrations/20261128000002_workspace_fix.sql'), 'utf8');
+  for (const s of [sql, fix]) assert.ok(!/if[^\n]*tg_table_name[^\n]*new\.(folder_id|parent_id|document_id)/.test(s), 'table-specific NEW fields only inside their own branch');
+  assert.ok(fix.includes('af_selftest_ok'), 'the fix runs a rolled-back self-test');
   const down = readFileSync(join(ROOT, 'supabase/rollback/20261128000001_workspace_down.sql'), 'utf8');
   for (const tb of tables) assert.ok(down.includes('public.' + tb), 'rollback drops ' + tb);
   const del = readFileSync(join(ROOT, 'supabase/functions/delete-account/index.ts'), 'utf8');
