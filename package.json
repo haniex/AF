@@ -1,0 +1,27 @@
+{
+  "name": "af-studio",
+  "version": "2.0.0",
+  "private": true,
+  "description": "AF STUDIO — client platform (vanilla ES modules + Supabase), built with Vite for GitHub Pages /AF/",
+  "type": "module",
+  "engines": {
+    "node": ">=20.19.0"
+  },
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build",
+    "preview": "vite preview",
+    "verify:dist": "node tools/ci/verify-dist.cjs",
+    "test": "node --test tests/unit.test.mjs",
+    "check": "node tools/ci/static-checks.cjs",
+    "check:edge": "node tools/build-edge-dashboard.cjs --check",
+    "edge:build": "node tools/build-edge-dashboard.cjs",
+    "ci": "npm test && npm run check && npm run check:edge && npm run build && npm run verify:dist",
+    "test:smoke": "playwright test -c tests/e2e/playwright.config.mjs",
+    "test:mobile": "playwright test -c tests/mobile/playwright.config.mjs"
+  },
+  "devDependencies": {
+    "@playwright/test": "1.55.0",
+    "vite": "7.3.7"
+  }
+}
