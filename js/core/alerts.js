@@ -69,6 +69,6 @@ export function bindUiSounds() {
   if (uiBound) return; uiBound = true;
   document.addEventListener('pointerdown', (e) => {
     if (!getPreferences().experimental.ui_sounds) return;
-    if (e.target.closest?.('.af-btn, .af-seg button, .af-nav__item, .sc-nav button, .af-chip, .sc-switch, .af-tabs button')) playTone('tick');
+    if (e.target.closest?.('.af-btn, .af-seg button, .af-nav__item, .wx-nav__item, .wxo-act, .sc-nav button, .af-chip, .sc-switch, .af-tabs button')) playTone('tick');
   }, { passive: true });
 }

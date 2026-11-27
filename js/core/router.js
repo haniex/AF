@@ -19,7 +19,7 @@ export function route(pattern, loader, meta = {}) {
 
 // Old one-page anchors of the original AF site → platform routes (all still guarded)
 const ALIASES = { '/hero': '/overview', '/about': '/overview', '/works': '/portfolio', '/process': '/services',
-  '/reviews': '/services', '/contact': '/services', '/studio': '/overview', '/support': '/messages' };
+  '/reviews': '/services', '/contact': '/services', '/support': '/messages' }; // 2A: '/studio' is a real page now
 
 export function parseHash(hash = location.hash) {
   const h = hash.replace(/^#/, '') || '/overview';

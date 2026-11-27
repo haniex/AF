@@ -1,4 +1,5 @@
 // AF STUDIO — i18n (RU/EN). Static UI strings live here; DB content uses *_ru / *_en columns.
+import { WX, WX_NAV } from './i18n-wx.js';
 const DICT = {
   ru: {
     brand: { studio: 'AF STUDIO', tagline: 'Платформа 3D-визуализации' },
@@ -685,6 +686,9 @@ const DICT = {
     legal: { terms: 'Terms of use', privacy: 'Privacy policy' },
   },
 };
+
+// 2A: workspace interface strings (separate file, same structure check)
+for (const l of ['ru', 'en']) { DICT[l].wx = WX[l]; Object.assign(DICT[l].nav, WX_NAV[l]); }
 
 const LANG_KEY = 'af.lang'; // own key: independent from the old site on the same domain
 let current = localStorage.getItem(LANG_KEY) === 'en' ? 'en' : 'ru';

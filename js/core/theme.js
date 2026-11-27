@@ -7,7 +7,7 @@ export function applyTheme(theme) {
   document.body.classList.add(v);
   localStorage.setItem(KEY, v);
   const meta = document.querySelector('meta[name="theme-color"]');
-  if (meta) meta.content = v === 'dark' ? '#191919' : '#ffffff';
+  if (meta) meta.content = v === 'dark' ? '#111113' : '#fbfbfa';
   window.dispatchEvent(new CustomEvent('af:theme', { detail: v }));
 }
 export function initTheme() { applyTheme(localStorage.getItem(KEY) || 'dark'); } // Phase 1A: dark is the main theme (owner decision), light stays available

@@ -13,13 +13,16 @@ import { loadPreferences, getPreferences, clearPreferences, applySnapshot } from
 import { clearUsage } from './core/ai-usage.js';
 
 const ROUTES = [
-  ['/overview', () => import('./views/overview.js'), 'nav.home'],
+  ['/overview', () => import('./views/overview.js'), 'nav.overview'],
   ['/recent', () => import('./views/recent.js'), 'nav.recent'],
   ['/portfolio', () => import('./views/portfolio.js'), 'nav.portfolio'],
   ['/portfolio/:id', () => import('./views/portfolio.js'), 'nav.portfolio'],
   ['/services', () => import('./views/services.js'), 'nav.services'],
-  ['/ai', () => import('./views/ai.js'), 'nav.ai'],
-  ['/ai/:id', () => import('./views/ai.js'), 'nav.ai'],
+  ['/ai', () => import('./views/ai.js'), 'nav.assistant'],
+  ['/ai/:id', () => import('./views/ai.js'), 'nav.assistant'],
+  ['/documents', () => import('./views/documents.js'), 'nav.documents'],
+  ['/tasks', () => import('./views/tasks.js'), 'nav.tasks'],
+  ['/studio', () => import('./views/studio.js'), 'nav.studio'],
   ['/builder', () => import('./views/builder.js'), 'nav.builder'],
   ['/calculator', () => import('./views/calculator.js'), 'nav.calculator'],
   ['/lab', () => import('./views/lab.js'), 'nav.lab'],

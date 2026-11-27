@@ -447,7 +447,8 @@ test('ai web: source links are sanitized on the client', () => {
 
 test('3.3 design system: one token file, quiet scrollbars, focus, every page links the same layers', () => {
   const tok = readFileSync(join(ROOT, 'css/tokens.css'), 'utf8');
-  for (const v of ['#FFFFFF', '#FAFAF9', '#F3F3F1', '#171717', '#737370', '#A0A09B', '#E8E8E6', '#9B795A']) assert.ok(tok.includes(v), 'palette ' + v);
+  // 2A palette: light canvas / surfaces / text / borders / accent and the dark graphite theme
+  for (const v of ['#FBFBFA', '#F4F4F2', '#FFFFFF', '#18181B', '#64646B', '#E6E6E3', '#9A6A43', '#111113', '#161618', '#ECECEA', '#D2A57A']) assert.ok(tok.includes(v), 'palette ' + v);
   for (const v of ['--fs-12', '--fs-14', '--fs-16', '--fs-24', '--fs-36', '--fs-64', '--r-4', '--r-8']) assert.ok(tok.includes(v + ':'), v);
   const base = readFileSync(join(ROOT, 'css/base.css'), 'utf8');
   assert.ok(base.includes('scrollbar-color') && base.includes('::-webkit-scrollbar-thumb') && base.includes(':focus-visible'));
@@ -718,4 +719,54 @@ test('mobile: runtime helpers, 3D Lab limits, file preview are wired', () => {
   assert.ok(pd.includes("$$('.pr-file__ico img', root)") && pd.includes("f.mime?.startsWith('image/')"));
   assert.equal(typeof t('lab.hintTouch'), 'string'); assert.notEqual(t('lab.hintTouch'), 'lab.hintTouch');
   assert.notEqual(t('files.preview', { name: 'x' }), 'files.preview');
+});
+
+
+// =====================================================================
+// 2A workspace interface — local stores, AF AI hand-over, navigation, styles
+// =====================================================================
+test('2A local stores: pins, visits → continue list, quick tasks (per user, defensive)', async () => {
+  const L = await import('../js/core/local-store.js');
+  globalThis.window = { ...globalThis.window, dispatchEvent: () => true };
+  globalThis.CustomEvent = globalThis.CustomEvent || class { constructor(n) { this.type = n; } };
+  assert.equal(L.togglePin('u1', 'p1'), true); assert.equal(L.togglePin('u1', 'p2'), true);
+  assert.deepEqual(L.getPins('u1'), ['p2', 'p1']); assert.deepEqual(L.getPins('u2'), [], 'other user sees nothing');
+  assert.equal(L.togglePin('u1', 'p1'), false); assert.deepEqual(L.getPins('u1'), ['p2']);
+  assert.equal(L.togglePin('u1', '../../x'), false, 'garbage ids are ignored');
+  L.recordVisit('u1', 'b', 1000); L.recordVisit('u1', 'a', 2000); L.recordVisit('u1', 'gone', 3000);
+  const pr = [{ id: 'a', updated_at: '2026-01-01' }, { id: 'b', updated_at: '2026-01-02' }, { id: 'c', updated_at: '2026-03-01' }];
+  assert.deepEqual(L.continueList(pr, L.getVisits('u1'), 3).map((x) => [x.p.id, x.kind]), [['a', 'opened'], ['b', 'opened'], ['c', 'updated']], 'deleted project dropped, opened first');
+  const tk = L.addTask('u1', '  Позвонить в студию  '); assert.equal(tk.text, 'Позвонить в студию');
+  assert.equal(L.addTask('u1', '   '), null);
+  L.toggleTask('u1', tk.id); assert.equal(L.getTasks('u1')[0].done, true);
+  L.clearDoneTasks('u1'); assert.equal(L.getTasks('u1').length, 0);
+  globalThis.localStorage.setItem('af.tasks.u3', '{"not":"a list"}'); assert.deepEqual(L.getTasks('u3'), []);
+});
+
+test('2A AF AI launch: one-shot, only known modes and output types', async () => {
+  const mem = {}; globalThis.sessionStorage = { getItem: (k) => mem[k] ?? null, setItem: (k, v) => { mem[k] = String(v); }, removeItem: (k) => { delete mem[k]; } };
+  const { setAiLaunch, takeAiLaunch } = await import('../js/core/launch.js');
+  setAiLaunch({ mode: 'create', type: 'document', text: 'Бриф' });
+  assert.deepEqual(takeAiLaunch(), { mode: 'create', type: 'document', text: 'Бриф', send: false });
+  assert.equal(takeAiLaunch(), null, 'consumed once');
+  setAiLaunch({ mode: 'evil', type: 'exe', text: 'x', send: true });
+  assert.deepEqual(takeAiLaunch(), { mode: 'chat', type: null, text: 'x', send: true });
+  setAiLaunch({ send: true, text: '  ' }); assert.equal(takeAiLaunch().send, false, 'empty text is never sent');
+  const ai = readFileSync(join(ROOT, 'js/views/ai.js'), 'utf8');
+  assert.ok(ai.includes('const launch = conversationId ? null : takeAiLaunch();'), 'AF AI picks the launch up only for a new chat');
+});
+
+test('2A shell: sidebar areas, real create actions, studio route, workspace styles', () => {
+  const shell = readFileSync(join(ROOT, 'js/app/shell.js'), 'utf8'); const main = readFileSync(join(ROOT, 'js/main.js'), 'utf8');
+  for (const p of ['/overview', '/projects', '/ai', '/documents', '/files', '/tasks', '/studio', '/lab']) assert.ok(shell.includes(`path: '${p}'`) && main.includes(`['${p}',`), p);
+  for (const k of ['project', 'chat', 'document', 'site', 'slides', 'moodboard', 'upload']) assert.ok(shell.includes(`it('${k}'`), 'create item ' + k);
+  assert.ok(shell.includes("data-pop=\"ws\"") && shell.includes("data-sec=\"${id}\"") && shell.includes('data-side-toggle'), 'workspace switcher, sections, collapse');
+  assert.ok(!readFileSync(join(ROOT, 'js/core/router.js'), 'utf8').includes("'/studio': '/overview'"), '/studio is a page, not an alias');
+  const h = readFileSync(join(ROOT, 'index.html'), 'utf8');
+  assert.ok(h.indexOf('css/workspace.css') > h.indexOf('css/mobile.css'), 'workspace layer is linked last');
+  const ws = readFileSync(join(ROOT, 'css/workspace.css'), 'utf8');
+  assert.ok(ws.includes('body.ax-full :is(.wx-side, .wx-top, .wx-tabbar, .wx-scrim)'), 'AF AI full screen hides the new frame');
+  assert.ok(ws.includes('@media (max-width: 860px)') && ws.includes('@media (min-width: 861px) and (max-width: 1100px)'), 'phone and tablet layouts');
+  for (const k of ['ov.title', 'ov.sub']) assert.notEqual(t('wx.' + k), 'wx.' + k);
+  assert.equal(t('wx.ov.title'), 'Добро пожаловать в AF STUDIO');
 });

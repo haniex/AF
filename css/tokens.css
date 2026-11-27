@@ -1,35 +1,37 @@
 /* =====================================================================
-   AF STUDIO 3.3 — design tokens
-   One source of truth for colour, type, spacing, radius and motion.
-   Light is the main theme; dark is an equal, calm alternative.
-   Type scale: 12 · 14 · 16 · 20 · 24 · 36 · 64
+   AF STUDIO 2A — design tokens (one source of truth for colour, type, spacing, radius, motion)
+   Dark graphite is the main theme; light is a complete equal alternative.
+   One accent (warm AF copper), neutral greys, thin low-contrast borders, no gradients.
+   Type scale: 12 · 13 · 14 · 16 · 20 · 24 · 32 · 36 · 64
    Radius:     4 · 6 · 8 · 12 (sheets/dialogs) · full (avatars, dots)
-   Dark (body.dark) is the main theme since Phase 1A; light (body.light / :root) stays available.
    Spacing:    4 · 8 · 12 · 16 · 24 · 32 · 48 · 64
    ===================================================================== */
+
 :root, .theme-light {
   color-scheme: light;
-  --bg: #FFFFFF;
-  --bg-2: #FAFAF9;
-  --bg-3: #F3F3F1;
-  --text: #171717;
-  --text-2: #737370;
-  --text-3: #A0A09B;
-  --line: #E8E8E6;
-  --line-2: #DDDDDA;
-  --hover: rgba(23, 23, 21, 0.04);
-  --active: rgba(23, 23, 21, 0.07);
-  --accent: #9B795A;
+  --bg: #FBFBFA;          /* app canvas */
+  --bg-2: #F4F4F2;        /* sidebar, quiet surfaces */
+  --bg-3: #ECECE9;        /* inputs, skeletons, pills */
+  --surface: #FFFFFF;     /* raised panels, menus */
+  --text: #18181B;
+  --text-2: #64646B;
+  --text-3: #9B9BA1;
+  --line: #E6E6E3;
+  --line-2: #D8D8D4;
+  --hover: rgba(24, 24, 27, 0.045);
+  --active: rgba(24, 24, 27, 0.075);
+  --accent: #9A6A43;
   --accent-ink: #FFFFFF;
-  --accent-soft: rgba(155, 121, 90, 0.12);
-  --primary: #171717;
+  --accent-soft: rgba(154, 106, 67, 0.11);
+  --primary: #18181B;
   --primary-ink: #FFFFFF;
   --ok: #2F7A4C;
   --warn: #946414;
   --err: #B3432F;
   --info: #2D5C99;
-  --overlay: rgba(15, 15, 14, 0.36);
-  --shadow-pop: 0 1px 2px rgba(15, 15, 14, 0.06), 0 8px 24px rgba(15, 15, 14, 0.08);
+  --overlay: rgba(15, 15, 18, 0.32);
+  --shadow-1: 0 1px 2px rgba(15, 15, 18, 0.05);
+  --shadow-pop: 0 1px 2px rgba(15, 15, 18, 0.06), 0 12px 32px rgba(15, 15, 18, 0.10);
 
   /* status tags (subtle tints, functional colour coding) */
   --st-new: #2D5C99;        --st-new-bg: #EAF0F8;
@@ -43,47 +45,50 @@
 
   --font: 'Inter', system-ui, -apple-system, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif;
   --mono: ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace;
-  --fs-12: 12px; --fs-14: 14px; --fs-16: 16px; --fs-20: 20px; --fs-24: 24px; --fs-36: 36px; --fs-64: 64px;
+  --fs-12: 12px; --fs-13: 13px; --fs-14: 14px; --fs-16: 16px; --fs-20: 20px; --fs-24: 24px; --fs-32: 32px; --fs-36: 36px; --fs-64: 64px;
 
   --r-4: 4px; --r-6: 6px; --r-8: 8px; --r-12: 12px; --r-full: 999px;
   --s-4: 4px; --s-8: 8px; --s-12: 12px; --s-16: 16px; --s-24: 24px; --s-32: 32px; --s-48: 48px; --s-64: 64px;
 
   --control-h: 32px;
   --row-pad: 10px;
-  --page-pad: 48px;
+  --page-pad: 40px;
   --side-w: 248px;
-  --side-w-compact: 56px;
-  --top-h: 48px;
+  --side-w-compact: 60px;
+  --top-h: 52px;
   --tab-h: 60px;
-  --page-max: 1120px;
+  --page-max: 1200px;
 
   --ease: cubic-bezier(0.2, 0, 0, 1);
   --dur: 140ms;
+  --dur-2: 220ms;
 }
 
 body.dark, .theme-dark {
   color-scheme: dark;
-  --bg: #191919;
-  --bg-2: #1F1F1E;
-  --bg-3: #2A2A28;
-  --text: #E8E7E4;
-  --text-2: #A3A29D;
-  --text-3: #6E6D69;
-  --line: #2E2E2C;
-  --line-2: #3A3A37;
-  --hover: rgba(255, 255, 255, 0.05);
-  --active: rgba(255, 255, 255, 0.08);
-  --accent: #C3A07F;
-  --accent-ink: #191919;
-  --accent-soft: rgba(195, 160, 127, 0.14);
-  --primary: #E8E7E4;
-  --primary-ink: #191919;
+  --bg: #111113;          /* deep graphite canvas */
+  --bg-2: #161618;        /* sidebar */
+  --bg-3: #212124;        /* inputs, skeletons, pills */
+  --surface: #19191C;     /* raised panels, menus */
+  --text: #ECECEA;
+  --text-2: #A0A0A7;
+  --text-3: #6B6B73;
+  --line: #242428;
+  --line-2: #303035;
+  --hover: rgba(255, 255, 255, 0.045);
+  --active: rgba(255, 255, 255, 0.075);
+  --accent: #D2A57A;
+  --accent-ink: #141414;
+  --accent-soft: rgba(210, 165, 122, 0.13);
+  --primary: #ECECEA;
+  --primary-ink: #141416;
   --ok: #6FB98C;
   --warn: #D3A75A;
   --err: #E0826F;
   --info: #7FA6DB;
   --overlay: rgba(0, 0, 0, 0.55);
-  --shadow-pop: 0 1px 2px rgba(0, 0, 0, 0.4), 0 10px 28px rgba(0, 0, 0, 0.45);
+  --shadow-1: 0 1px 2px rgba(0, 0, 0, 0.35);
+  --shadow-pop: 0 1px 2px rgba(0, 0, 0, 0.4), 0 14px 36px rgba(0, 0, 0, 0.5);
 
   --st-new: #8DB0E3;        --st-new-bg: rgba(141, 176, 227, 0.12);
   --st-awaiting: #D9B26A;   --st-awaiting-bg: rgba(217, 178, 106, 0.12);

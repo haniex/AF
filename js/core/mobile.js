@@ -52,7 +52,7 @@ export function initMobile() {
   // swipe-to-close for the side drawer
   let sx = 0; let sy = 0; let tracking = false;
   document.addEventListener('touchstart', (e) => {
-    if (!document.body.classList.contains('af-nav-open') || !e.target.closest?.('.af-side')) return;
+    if (!document.body.classList.contains('af-nav-open') || !e.target.closest?.('.af-side, .wx-side')) return;
     tracking = true; sx = e.touches[0].clientX; sy = e.touches[0].clientY;
   }, { passive: true });
   document.addEventListener('touchend', (e) => {

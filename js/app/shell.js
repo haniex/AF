@@ -1,11 +1,17 @@
-// AF STUDIO shell: sidebar, top bar, notifications center, profile menu, mobile nav.
+// =====================================================================
+// AF STUDIO 2A — application shell: sidebar, top bar, menus, notifications, mobile navigation.
+// Structure:  sidebar (brand · workspace switcher · main navigation · Inbox · pinned projects ·
+//             spaces · settings / theme / help · profile)  +  top bar (breadcrumbs · search ·
+//             «Создать» · notifications · profile)  +  bottom tab bar on phones.
+// Every control is functional; data comes from the existing RLS-protected queries.
+// =====================================================================
 import { t, onLang, applyI18n } from '../core/i18n.js';
-import { html, raw, $, $$, icon, initials, fmtRelative, projectNo, toast, modal, reducedMotion, esc } from '../core/ui.js';
-import { auth, signOut, updateProfile } from '../core/auth.js';
+import { html, $, $$, icon, initials, fmtRelative, projectNo, toast, modal, reducedMotion, esc } from '../core/ui.js';
+import { auth, updateProfile } from '../core/auth.js';
 import { supabase, signedUrl } from '../lib/supabase.js';
-import { listNotifications, markNotificationsRead, countUnreadNotifications, countUnreadMessages, getProject } from '../core/api.js';
+import { listNotifications, markNotificationsRead, countUnreadNotifications, countUnreadMessages, getProject, listProjects, uploadFile } from '../core/api.js';
 import { linkTarget } from '../core/workspace.js';
-import { navigate, refreshRoute } from '../core/router.js';
+import { navigate, refreshRoute, currentPath } from '../core/router.js';
 import { applyTheme, getTheme } from '../core/theme.js';
 import { getPreferences, savePreferences, onPreferencesChange } from '../core/preferences.js';
 import { alertPlan, playTone, showBrowserNotification, browserPermission, bindUiSounds } from '../core/alerts.js';
@@ -13,45 +19,53 @@ import { openSettingsCenter, isSettingsOpen } from '../components/settings-cente
 import { mountAccountMenu } from '../components/account-menu.js';
 import { openShortcuts, openHelp } from '../components/help.js';
 import { openPalette } from '../components/command.js';
+import { wxIcon } from '../core/wx-icons.js';
+import { getPins, togglePin, recordVisit } from '../core/local-store.js';
+import { setAiLaunch } from '../core/launch.js';
 
-// Sidebar collapse icon (same idea as a "panel" toggle): a frame with a left rail and a chevron
-const PANEL_ICON = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="M9 4v16"/><path class="af-panel-chev" d="m15.5 9.5-2.5 2.5 2.5 2.5"/></svg>';
-
-// 3.3 — Notion-like navigation: four calm groups, collapsible labels, settings/help/profile at the bottom.
+// 2A navigation. `side: false` groups are not listed in the sidebar (they live inside «Студия»),
+// but stay searchable (Ctrl K) and keep their breadcrumbs.
 export const NAV = [
-  { id: 'workspace', group: 'nav.gWorkspace', items: [
-    { path: '/overview', key: 'home', icon: 'home' },
-    { path: '/notifications', key: 'inbox', icon: 'inbox', badge: 'notif' },
-    { path: '/recent', key: 'recent', icon: 'clock' },
-    { path: '/favorites', key: 'favorites', icon: 'heart' },
-  ] },
-  { id: 'studio', group: 'nav.gStudio', items: [
-    { path: '/portfolio', key: 'portfolio', icon: 'portfolio' },
-    { path: '/services', key: 'services', icon: 'services' },
+  { id: 'main', group: 'nav.gWorkspace', side: true, items: [
+    { path: '/overview', key: 'overview', icon: 'home' },
+    { path: '/projects', key: 'projectsNav', icon: 'projects' },
+    { path: '/ai', key: 'assistant', icon: 'ai' },
+    { path: '/documents', key: 'documents', icon: 'wx:doc' },
+    { path: '/files', key: 'files', icon: 'files' },
+    { path: '/tasks', key: 'tasks', icon: 'wx:tasks' },
+    { path: '/studio', key: 'studio', icon: 'wx:studio' },
     { path: '/lab', key: 'lab', icon: 'lab' },
   ] },
-  { id: 'work', group: 'nav.gWork', items: [
-    { path: '/projects', key: 'projects', icon: 'projects' },
-    { path: '/files', key: 'files', icon: 'files' },
+  { id: 'inbox', group: 'nav.gInbox', side: true, items: [
+    { path: '/notifications', key: 'inbox', icon: 'inbox', badge: 'notif' },
     { path: '/messages', key: 'messages', icon: 'messages', badge: 'messages' },
-    { path: '/ai', key: 'ai', icon: 'ai' },
+    { path: '/recent', key: 'recent', icon: 'clock' },
   ] },
-  { id: 'tools', group: 'nav.gTools', items: [
+  { id: 'studio', group: 'nav.studio', side: false, parent: '/studio', items: [
+    { path: '/portfolio', key: 'portfolio', icon: 'portfolio' },
+    { path: '/services', key: 'services', icon: 'services' },
     { path: '/builder', key: 'builder', icon: 'builder' },
     { path: '/calculator', key: 'calculator', icon: 'calc' },
     { path: '/moodboard', key: 'moodboard', icon: 'mood' },
+    { path: '/favorites', key: 'favorites', icon: 'heart' },
   ] },
 ];
-const MOBILE_TABS = ['/overview', '/projects', '/ai', '/messages'];
-const NAV_CLOSED_KEY = 'af.nav.closed';
-const closedGroups = () => { try { return new Set(JSON.parse(localStorage.getItem(NAV_CLOSED_KEY) || '[]')); } catch (_) { return new Set(); } };
+const MOBILE_TABS = ['/overview', '/projects', '/ai', '/tasks'];
+const SEC_CLOSED_KEY = 'af.wx.closed';
+const closedSecs = () => { try { return new Set(JSON.parse(localStorage.getItem(SEC_CLOSED_KEY) || '[]')); } catch (_) { return new Set(); } };
+
 /** nav item for a route (detail routes map to their list page) */
 export function navFor(path) {
   for (const g of NAV) for (const it of g.items) if (path === it.path || path.startsWith(it.path + '/')) return { group: g, item: it };
   return null;
 }
+/** sidebar entry that is highlighted for a route (Studio tools highlight «Студия») */
+const sidePathFor = (path) => { const n = navFor(path); return n ? (n.group.side ? n.item.path : n.group.parent) : path; };
+const ico = (name) => (String(name).startsWith('wx:') ? wxIcon(name.slice(3)) : icon(name));
+const label = (it) => t('nav.' + it.key);
 
 let root; let channel; let offLang; let notifs = []; let unreadMsgs = 0; let unreadNotifs = 0; let docClick; let offPrefs; let menuCleanup = null;
+let projectsById = null;
 
 export function mountShell(el) {
   root = el;
@@ -60,15 +74,20 @@ export function mountShell(el) {
   offLang = onLang(() => { render(); highlight(); refreshRoute(); });
   subscribeRealtime();
   loadNotifications();
+  loadPinned();
   maybeOnboard();
   docClick = (e) => {
     if (!e.target.closest('.af-pop, [data-pop]')) closePops();
+    // a link in the drawer / tab bar / a menu was followed → close the drawer and menus
+    if (root?.contains(e.target) && e.target.closest('.wx-side a[href], .wx-tabbar a[href], .wx-pop a[href]')) { document.body.classList.remove('af-nav-open'); closePops(); }
   };
   document.addEventListener('click', docClick);
   document.addEventListener('keydown', onKey);
   offPrefs = onPreferencesChange(() => paintSideToggle());
   window.addEventListener('af:onboarding', onTour);
   window.addEventListener('af:crumb', onCrumb);
+  window.addEventListener('af:pins', onPins);
+  window.addEventListener('af:theme', paintThemeItem);
   bindUiSounds();
   return $('#af-view', root);
 }
@@ -79,19 +98,21 @@ export function unmountShell() {
   menuCleanup?.(); menuCleanup = null;
   window.removeEventListener('af:onboarding', onTour);
   window.removeEventListener('af:crumb', onCrumb);
+  window.removeEventListener('af:pins', onPins);
+  window.removeEventListener('af:theme', paintThemeItem);
   if (channel) { supabase.removeChannel(channel); channel = null; }
   document.removeEventListener('click', docClick);
   document.removeEventListener('keydown', onKey);
   if (root) root.innerHTML = '';
   document.body.classList.remove('af-app-on', 'af-nav-open');
-  notifs = [];
+  notifs = []; projectsById = null;
 }
 
 // ---------------------------------------------------------------------
-// Keyboard: Esc, Ctrl/⌘+, (settings), [ (compact sidebar), ? (shortcuts), G→O/P/A/F/M
+// Keyboard: Esc, Ctrl/⌘+K (search), Ctrl/⌘+, (settings), [ (sidebar), ? (shortcuts), G→O/P/A/F/M/T/D
 // ---------------------------------------------------------------------
 let gAt = 0;
-const GO = { o: '/overview', p: '/projects', a: '/ai', f: '/files', m: '/messages' };
+const GO = { o: '/overview', p: '/projects', a: '/ai', f: '/files', m: '/messages', t: '/tasks', d: '/documents' };
 const onKey = (e) => {
   if (e.key === 'Escape') { closePops(); document.body.classList.remove('af-nav-open'); return; }
   if ((e.ctrlKey || e.metaKey) && e.key === ',') { e.preventDefault(); closePops(); openSettingsCenter(); return; }
@@ -103,7 +124,7 @@ const onKey = (e) => {
   if (e.key === '?') { e.preventDefault(); openShortcuts(); return; }
   if (key === 'g' || key === 'п') { gAt = Date.now(); return; }
   if (gAt && Date.now() - gAt < 1200) {
-    const map = { щ: 'o', з: 'p', ф: 'a', а: 'f', ь: 'm' };
+    const map = { щ: 'o', з: 'p', ф: 'a', а: 'f', ь: 'm', е: 't', в: 'd' };
     const to = GO[key] || GO[map[key]];
     gAt = 0; if (to) { e.preventDefault(); navigate(to); }
   }
@@ -111,22 +132,26 @@ const onKey = (e) => {
 const onTour = () => maybeOnboard(true);
 
 // ---------------------------------------------------------------------
-// Compact sidebar (account preference appearance.sidebar)
+// Sidebar: desktop — full / compact rail (account preference appearance.sidebar);
+// tablet — rail that expands over the page; phone — drawer.
 // ---------------------------------------------------------------------
 const isCompact = () => getPreferences().appearance.sidebar === 'compact';
-const desktop = () => window.matchMedia('(min-width: 861px)').matches;
+const wide = () => window.matchMedia('(min-width: 1101px)').matches;
 async function toggleSidebar() {
-  if (!desktop()) { document.body.classList.toggle('af-nav-open'); return; }
+  if (!wide()) { document.body.classList.toggle('af-nav-open'); return; }
   const next = isCompact() ? 'expanded' : 'compact';
+  document.documentElement.setAttribute('data-af-sidebar', next); // instant; the account preference follows
+  paintSideToggle();
   try { await savePreferences('appearance', { sidebar: next }); }
   catch (err) {
-    // still let the user collapse the menu on this page view if the server is unreachable
+    // the account preference could not be saved (rolled back): keep the user's choice for this page view
     document.documentElement.setAttribute('data-af-sidebar', next);
     toast(t(err.code === 'not_installed' ? 'sc.err.notInstalled' : 'sc.err.sidebar'), 'err', 5000);
   }
   paintSideToggle();
 }
 function paintSideToggle() {
+  if (!root) return;
   const compact = document.documentElement.getAttribute('data-af-sidebar') === 'compact';
   $$('[data-side-toggle]', root).forEach((b) => {
     b.setAttribute('aria-expanded', String(!compact));
@@ -136,85 +161,125 @@ function paintSideToggle() {
 }
 
 function navItem(it) {
-  return html`<a class="af-nav__item" href="#${it.path}" data-path="${it.path}" data-tip="${t('nav.' + it.key)}">
-    ${icon(it.icon)}<span>${t('nav.' + it.key)}</span>${it.badge ? html`<em class="af-badge" data-badge="${it.badge}" hidden></em>` : ''}</a>`;
+  return html`<a class="wx-nav__item" href="#${it.path}" data-path="${it.path}" data-tip="${label(it)}">
+    ${ico(it.icon)}<span>${label(it)}</span>${it.badge ? html`<em class="wx-count" data-badge="${it.badge}" hidden></em>` : ''}</a>`;
+}
+function section(id, title, body, extra = '') {
+  const closed = closedSecs().has(id);
+  return html`<div class="wx-sec ${closed ? 'is-closed' : ''}" data-sec="${id}">
+    <div class="wx-sec__head"><button type="button" class="wx-sec__toggle" data-sec-toggle="${id}" aria-expanded="${!closed}">${icon('chevron')}<span>${title}</span></button>${extra}</div>
+    <div class="wx-sec__body">${body}</div></div>`;
+}
+const spaceName = () => t('wx.space.personal');
+const roleName = () => t(auth.isAdmin ? 'sc.roleAdmin' : 'sc.roleClient');
+
+function createMenu() {
+  const it = (id, ic, key) => html`<button type="button" role="menuitem" data-create="${id}">${ico(ic)}<span><b>${t('wx.create.' + key)}</b><small>${t('wx.create.' + key + 'Hint')}</small></span></button>`;
+  return html`<div class="wx-menu" role="menu" aria-label="${t('wx.create.title')}">
+    <p class="wx-menu__label">${t('wx.create.title')}</p>
+    ${it('project', 'projects', 'project')}
+    ${it('chat', 'wx:chat', 'chat')}
+    ${it('document', 'wx:doc', 'document')}
+    ${it('site', 'wx:site', 'site')}
+    ${it('slides', 'wx:slides', 'slides')}
+    ${it('moodboard', 'mood', 'moodboard')}
+    <div class="wx-menu__sep"></div>
+    ${it('upload', 'upload', 'upload')}
+  </div>`;
+}
+function spaceMenu() {
+  return html`<div class="wx-menu" role="menu" aria-label="${t('wx.space.title')}">
+    <p class="wx-menu__label">${t('wx.space.title')}</p>
+    <a role="menuitem" href="#/overview" class="is-current" >${wxIcon('space')}<span><b>${spaceName()}</b><small>${auth.user?.email || ''}</small></span>${icon('check')}</a>
+    ${auth.isAdmin ? html`<a role="menuitem" href="admin.html">${icon('admin')}<span><b>AF Admin</b><small>${t('wx.space.adminHint')}</small></span>${wxIcon('ext')}</a>` : ''}
+    <div class="wx-menu__sep"></div>
+    <button type="button" role="menuitem" data-ws-settings>${icon('settings')}<span><b>${t('wx.space.settings')}</b></span></button>
+  </div>`;
 }
 
 function render() {
   const p = auth.profile || {};
   const name = p.full_name || auth.user?.email || '';
   const keepView = $('#af-view', root);
-  const closed = closedGroups();
+  const sideGroups = NAV.filter((g) => g.side);
+  const [mainG, inboxG] = sideGroups;
   root.innerHTML = String(html`
-  <div class="af-shell">
-    <aside class="af-side" aria-label="${t('nav.menu')}">
-      <div class="af-side__head">
-        <a class="af-side__brand" href="#/overview" aria-label="AF STUDIO"><span class="af-mark">AF</span><span class="af-side__studio">STUDIO</span></a>
-        <button type="button" class="af-icon-btn af-side__toggle" data-side-toggle aria-controls="af-side-nav">${raw(PANEL_ICON)}</button>
+  <div class="wx" data-shell>
+    <aside class="wx-side" id="wx-side" aria-label="${t('nav.menu')}">
+      <div class="wx-side__top">
+        <a class="wx-brand" href="#/overview" aria-label="AF STUDIO" data-tip="AF STUDIO"><span class="wx-logo">AF</span><span class="wx-brand__name">AF STUDIO</span></a>
+        <button type="button" class="wx-icon wx-side__toggle" data-side-toggle aria-controls="wx-side">${wxIcon('panel')}</button>
       </div>
-      <button type="button" class="af-side__search" data-search>${icon('search')}<span>${t('cp.short')}</span><kbd class="am-kbd">Ctrl K</kbd></button>
-      <nav class="af-nav" id="af-side-nav">
-        ${NAV.map((g) => html`<div class="af-nav__group ${closed.has(g.id) ? 'is-collapsed' : ''}" data-group="${g.id}">
-          <button type="button" class="af-nav__label" data-group-toggle="${g.id}" aria-expanded="${!closed.has(g.id)}">${icon('chevron')}<span>${t(g.group)}</span></button>
-          <div class="af-nav__items">${g.items.map(navItem)}</div></div>`)}
+      <div class="af-pop-wrap wx-ws-wrap">
+        <button type="button" class="wx-ws" data-pop="ws" aria-haspopup="menu" aria-expanded="false" data-tip="${spaceName()}">
+          <span class="wx-ws__av" data-ws-av>${initials(name)}</span>
+          <span class="wx-ws__txt"><b>${spaceName()}</b><small>${roleName()}</small></span>${wxIcon('updown')}
+        </button>
+        <div class="af-pop wx-pop wx-pop--ws" data-pop-panel="ws" hidden>${spaceMenu()}</div>
+      </div>
+      <nav class="wx-nav" aria-label="${t('nav.menu')}">
+        <div class="wx-nav__list">${mainG.items.map(navItem)}</div>
+        ${section('inbox', t(inboxG.group), html`<div class="wx-nav__list">${inboxG.items.map(navItem)}</div>`)}
+        ${section('pins', t('wx.side.pinned'), html`<div class="wx-nav__list" data-pins><p class="wx-side__hint">${t('common.loading')}</p></div>`)}
+        ${section('spaces', t('wx.side.spaces'), html`<div class="wx-nav__list">
+          <a class="wx-nav__item wx-nav__item--space is-current" href="#/overview" data-tip="${spaceName()}"><span class="wx-mini-av">${initials(name)}</span><span>${spaceName()}</span></a>
+          ${auth.isAdmin ? html`<a class="wx-nav__item wx-nav__item--space" href="admin.html" data-tip="AF Admin"><span class="wx-mini-av">A</span><span>AF Admin</span>${wxIcon('ext')}</a>` : ''}</div>`)}
       </nav>
-      <div class="af-side__foot">
-        <button type="button" class="af-nav__item" data-open-settings data-tip="${t('nav.settings')}">${icon('settings')}<span>${t('nav.settings')}</span></button>
-        <button type="button" class="af-nav__item" data-open-help data-tip="${t('help.title')}">${icon('help')}<span>${t('help.title')}</span></button>
-        ${auth.isAdmin ? html`<a class="af-nav__item" href="admin.html" data-tip="${t('nav.admin')}">${icon('admin')}<span>${t('nav.admin')}</span></a>` : ''}
+      <div class="wx-side__foot">
+        <button type="button" class="wx-nav__item" data-open-settings data-tip="${t('nav.settings')}">${icon('settings')}<span>${t('nav.settings')}</span><kbd class="wx-kbd">Ctrl ,</kbd></button>
+        <button type="button" class="wx-nav__item" data-theme data-tip="${t('nav.theme')}"></button>
+        <button type="button" class="wx-nav__item" data-open-help data-tip="${t('help.title')}">${icon('help')}<span>${t('help.title')}</span></button>
         <div class="af-pop-wrap">
-          <button type="button" class="af-side__user" data-pop="account" aria-haspopup="menu" data-tip="${name}">
+          <button type="button" class="wx-me af-side__user" data-pop="account" aria-haspopup="menu" data-tip="${name}">
             <span class="af-avatar" data-avatar>${initials(name)}</span>
-            <span class="af-side__who"><b>${name}</b><small>${auth.user?.email || ''}</small></span>
+            <span class="wx-me__who"><b>${name}</b><small>${auth.user?.email || ''}</small></span>${icon('more')}
           </button>
-          <div class="af-pop af-pop--account af-pop--side" data-pop-panel="account" hidden></div>
+          <div class="af-pop af-pop--account af-pop--side wx-pop wx-pop--side" data-pop-panel="account" hidden></div>
         </div>
       </div>
     </aside>
-    <div class="af-scrim" data-close-nav></div>
+    <div class="wx-scrim" data-close-nav></div>
 
-    <div class="af-main">
-      <header class="af-top">
-        <button type="button" class="af-icon-btn af-top__menu" data-side-toggle aria-label="${t('nav.menu')}">${raw(PANEL_ICON)}</button>
-        <nav class="af-crumbs" aria-label="${t('nav.crumbs')}">
-          <span class="af-crumbs__group" data-crumb-group></span>
-          <a class="af-crumbs__page" data-crumb-page href="#/overview"><h1 id="af-title">${t('nav.home')}</h1></a>
-          <span class="af-crumbs__extra" data-crumb-extra hidden></span>
+    <div class="wx-main">
+      <header class="wx-top">
+        <button type="button" class="wx-icon wx-top__menu" data-open-nav aria-label="${t('nav.menu')}" aria-controls="wx-side">${icon('menu')}</button>
+        <nav class="wx-crumbs" aria-label="${t('nav.crumbs')}">
+          <a class="wx-crumbs__space" href="#/overview">${spaceName()}</a>
+          <a class="wx-crumbs__parent" data-crumb-parent href="#/studio" hidden></a>
+          <a class="wx-crumbs__page" data-crumb-page href="#/overview"><h1 id="af-title">${t('nav.overview')}</h1></a>
+          <span class="wx-crumbs__extra" data-crumb-extra hidden></span>
         </nav>
-        <div class="af-top__actions">
-          <button type="button" class="af-top__search" data-search aria-label="${t('cp.title')}">${icon('search')}<span>${t('cp.placeholder')}</span><kbd class="am-kbd">Ctrl K</kbd></button>
+        <div class="wx-top__actions">
+          <button type="button" class="wx-search" data-search aria-label="${t('cp.title')}">${icon('search')}<span>${t('wx.top.search')}</span><kbd class="wx-kbd">Ctrl K</kbd></button>
           <div class="af-pop-wrap">
-            <button type="button" class="af-icon-btn af-bell" data-pop="notif" aria-label="${t('notif.title')}" aria-haspopup="true">
-              ${icon('bell')}<em class="af-dot-count" hidden></em></button>
-            <div class="af-pop af-pop--notif" data-pop-panel="notif" hidden>
+            <button type="button" class="wx-btn wx-btn--primary wx-create" data-pop="create" aria-haspopup="menu" aria-expanded="false" aria-label="${t('wx.create.title')}">${icon('plus')}<span>${t('common.create')}</span></button>
+            <div class="af-pop wx-pop wx-pop--create" data-pop-panel="create" hidden>${createMenu()}</div>
+          </div>
+          <div class="af-pop-wrap">
+            <button type="button" class="wx-icon af-bell" data-pop="notif" aria-label="${t('notif.title')}" aria-haspopup="true">${icon('bell')}<em class="af-dot-count" hidden></em></button>
+            <div class="af-pop af-pop--notif wx-pop" data-pop-panel="notif" hidden>
               <header><b>${t('notif.title')}</b><button type="button" class="af-link" data-mark-all>${t('notif.markAll')}</button></header>
               <div class="af-notif-list"></div>
               <a class="af-pop__foot" href="#/notifications">${t('common.viewAll')}</a>
             </div>
           </div>
-          <button type="button" class="af-icon-btn" data-theme aria-label="${t('nav.theme')}">${icon(getTheme() === 'dark' ? 'sun' : 'moon')}</button>
-          <div class="af-pop-wrap af-top__me">
-            <button type="button" class="af-top__avatar" data-pop="profile" aria-label="${t('nav.profile')}"><span class="af-avatar" data-avatar>${initials(name)}</span></button>
-            <div class="af-pop af-pop--account af-pop--top" data-pop-panel="profile" hidden></div>
+          <div class="af-pop-wrap wx-top__me">
+            <button type="button" class="wx-avatar-btn" data-pop="profile" aria-label="${t('nav.profile')}" aria-haspopup="menu"><span class="af-avatar" data-avatar>${initials(name)}</span></button>
+            <div class="af-pop af-pop--account af-pop--top wx-pop" data-pop-panel="profile" hidden></div>
           </div>
         </div>
       </header>
-      <main id="af-view" class="af-view" tabindex="-1"></main>
+      <main id="af-view" class="af-view wx-view" tabindex="-1"></main>
     </div>
 
-    <nav class="af-tabbar" aria-label="${t('nav.menu')}">
+    <nav class="wx-tabbar" aria-label="${t('nav.menu')}">
       ${NAV.flatMap((g) => g.items).filter((i) => MOBILE_TABS.includes(i.path)).map((it) => html`
-        <a href="#${it.path}" data-path="${it.path}">${icon(it.icon)}<span>${t('nav.' + it.key)}</span>${it.badge === 'messages' ? html`<em class="af-badge af-badge--dot" data-badge="messages" hidden></em>` : ''}</a>`)}
-      <button type="button" data-open-nav>${icon('more')}<span>${t('common.more')}</span></button>
+        <a href="#${it.path}" data-path="${it.path}">${ico(it.icon)}<span>${t('wx.tab.' + it.key)}</span></a>`)}
+      <button type="button" data-open-nav aria-controls="wx-side">${icon('menu')}<span>${t('common.more')}</span><em class="wx-tabdot af-badge--dot" data-badge="messages" hidden></em></button>
     </nav>
+    <input type="file" multiple hidden data-create-file accept=".jpg,.jpeg,.png,.webp,.gif,.avif,.pdf,.txt,.doc,.docx,.zip,.glb,.gltf,.mp4,.mov" />
   </div>`);
 
-  $('[data-theme]', root).addEventListener('click', async (e) => {
-    const next = getTheme() === 'dark' ? 'light' : 'dark';
-    applyTheme(next);
-    e.currentTarget.innerHTML = String(icon(next === 'dark' ? 'sun' : 'moon'));
-    try { await updateProfile({ theme: next }); } catch (_) { /* non-critical */ }
-  });
   $$('[data-pop]', root).forEach((b) => b.addEventListener('click', (e) => { e.stopPropagation(); togglePop(b.dataset.pop, b); }));
   $('[data-mark-all]', root).addEventListener('click', async () => {
     const { error } = await markNotificationsRead();
@@ -222,42 +287,120 @@ function render() {
     notifs.forEach((n) => (n.read_at = n.read_at || new Date().toISOString())); unreadNotifs = 0;
     paintNotifs(); paintBadges(); emitNotifs();
   });
-  $$('[data-open-nav]', root).forEach((b) => b.addEventListener('click', () => document.body.classList.add('af-nav-open')));
-  $$('[data-side-toggle]', root).forEach((b) => b.addEventListener('click', (e) => { e.stopPropagation(); toggleSidebar(); }));
+  $('[data-theme]', root).addEventListener('click', async () => {
+    const next = getTheme() === 'dark' ? 'light' : 'dark';
+    applyTheme(next); // repaints the item via the af:theme event
+    try { await updateProfile({ theme: next }); } catch (_) { /* the device keeps the choice */ }
+  });
+  $$('[data-open-nav]', root).forEach((b) => b.addEventListener('click', (e) => { e.stopPropagation(); closePops(); document.body.classList.add('af-nav-open'); }));
+  $$('[data-side-toggle]', root).forEach((b) => b.addEventListener('click', (e) => { e.stopPropagation(); closePops(); toggleSidebar(); }));
   $$('[data-search]', root).forEach((b) => b.addEventListener('click', () => { document.body.classList.remove('af-nav-open'); closePops(); search(); }));
-  $$('[data-group-toggle]', root).forEach((b) => b.addEventListener('click', () => {
-    const g = b.closest('[data-group]'); const shut = !g.classList.contains('is-collapsed');
-    g.classList.toggle('is-collapsed', shut); b.setAttribute('aria-expanded', String(!shut));
-    const set = closedGroups(); if (shut) set.add(g.dataset.group); else set.delete(g.dataset.group);
-    try { localStorage.setItem(NAV_CLOSED_KEY, JSON.stringify([...set])); } catch (_) { /* noop */ }
+  $$('[data-sec-toggle]', root).forEach((b) => b.addEventListener('click', () => {
+    const s = b.closest('[data-sec]'); const shut = !s.classList.contains('is-closed');
+    s.classList.toggle('is-closed', shut); b.setAttribute('aria-expanded', String(!shut));
+    const set = closedSecs(); if (shut) set.add(s.dataset.sec); else set.delete(s.dataset.sec);
+    try { localStorage.setItem(SEC_CLOSED_KEY, JSON.stringify([...set])); } catch (_) { /* noop */ }
   }));
-  // Settings open as a central window over the current screen (route is not changed)
   $$('[data-open-settings]', root).forEach((a) => a.addEventListener('click', (e) => {
     e.preventDefault(); document.body.classList.remove('af-nav-open'); closePops(); openSettingsCenter();
   }));
   $$('[data-open-help]', root).forEach((a) => a.addEventListener('click', () => { document.body.classList.remove('af-nav-open'); closePops(); openHelp(); }));
-  paintSideToggle();
+  $('[data-ws-settings]', root).addEventListener('click', () => { closePops(); document.body.classList.remove('af-nav-open'); openSettingsCenter({ category: 'workspace' }); });
+  $$('[data-create]', root).forEach((b) => b.addEventListener('click', () => { closePops(); runCreate(b.dataset.create); }));
+  $('[data-create-file]', root).addEventListener('change', onCreateFiles);
   $('[data-close-nav]', root).addEventListener('click', () => document.body.classList.remove('af-nav-open'));
-  $$('.af-nav a, .af-tabbar a, .af-side__foot a', root).forEach((a) => a.addEventListener('click', () => document.body.classList.remove('af-nav-open')));
+  paintSideToggle(); paintThemeItem();
   if (keepView) $('#af-view', root).replaceWith(keepView);
-  paintNotifs(); paintAvatar(); paintBadges(); paintCrumbs();
+  paintNotifs(); paintAvatar(); paintBadges(); paintCrumbs(); paintPins();
 }
 
 const search = () => openPalette(NAV.flatMap((g) => g.items), { onSettings: () => openSettingsCenter() });
 
+function paintThemeItem() {
+  const b = root && $('[data-theme]', root); if (!b) return;
+  const dark = getTheme() === 'dark';
+  b.innerHTML = String(html`${icon(dark ? 'sun' : 'moon')}<span>${t(dark ? 'wx.side.themeLight' : 'wx.side.themeDark')}</span>`);
+  b.dataset.tip = t(dark ? 'wx.side.themeLight' : 'wx.side.themeDark');
+}
+
 // ---------------------------------------------------------------------
-// Breadcrumbs: group / page (/ detail title — sent by detail views via the 'af:crumb' event)
+// «Создать»: real entry points only (builder, AF AI creation modes, moodboards, upload)
 // ---------------------------------------------------------------------
-let crumbPath = '/overview'; let crumbTitle = 'nav.home'; let crumbExtra = '';
+export function runCreate(kind) {
+  document.body.classList.remove('af-nav-open');
+  if (kind === 'project') return navigate('/builder');
+  if (kind === 'moodboard') return navigate('/moodboard');
+  if (kind === 'upload') { $('[data-create-file]', root)?.click(); return undefined; }
+  const launch = {
+    chat: { mode: 'chat' },
+    document: { mode: 'create', type: 'document' },
+    site: { mode: 'create', type: 'html_component', text: t('wx.create.sitePrefix') },
+    slides: { mode: 'create', type: 'document', text: t('wx.create.slidesPrefix') },
+  }[kind];
+  if (!launch) return undefined;
+  setAiLaunch(launch);
+  // a new chat is always opened; if AF AI is already open, re-render it so the launch is picked up
+  if (currentPath() === '/ai') refreshRoute(); else navigate('/ai');
+  return undefined;
+}
+async function onCreateFiles(e) {
+  const input = e.currentTarget; const list = Array.from(input.files || []); input.value = '';
+  if (!list.length) return;
+  toast(t('wx.create.uploading', { n: list.length }), 'info', 2500);
+  let ok = 0;
+  for (const f of list) {
+    try {
+      await uploadFile(f, { folder: 'general', kind: f.type.startsWith('image/') ? 'image' : (f.type === 'application/pdf' ? 'brief' : 'material') });
+      ok++;
+    } catch (err) { toast(`${f.name}: ${t(err.i18n || 'errors.generic', { mb: err.mb })}`, 'err', 6000); }
+  }
+  if (ok) {
+    toast(t('wx.create.uploaded', { n: ok }), 'ok', 3000);
+    window.dispatchEvent(new CustomEvent('af:files-changed'));
+    if (['/files', '/documents', '/overview'].includes(currentPath())) refreshRoute();
+  }
+}
+
+// ---------------------------------------------------------------------
+// Pinned projects (this device; ids only — titles come from the live project list)
+// ---------------------------------------------------------------------
+async function loadPinned(force = false) {
+  if (!auth.user) return;
+  const pins = getPins(auth.user.id);
+  if (pins.length && (force || !projectsById || pins.some((id) => !projectsById.has(id)))) {
+    try { projectsById = new Map((await listProjects()).map((p) => [p.id, p])); } catch (_) { projectsById = projectsById || null; }
+  }
+  paintPins();
+}
+const onPins = () => loadPinned();
+function paintPins() {
+  const box = root && $('[data-pins]', root); if (!box || !auth.user) return;
+  const pins = getPins(auth.user.id);
+  const rows = pins.map((id) => projectsById?.get(id)).filter(Boolean);
+  if (!pins.length) { box.innerHTML = String(html`<p class="wx-side__hint">${t('wx.side.pinnedEmpty')}</p>`); return; }
+  if (!projectsById) { box.innerHTML = String(html`<p class="wx-side__hint">${t('common.loading')}</p>`); return; }
+  box.innerHTML = rows.length ? String(html`${rows.map((p) => html`<div class="wx-pin">
+      <a class="wx-nav__item" href="#/projects/${p.id}" data-path="/projects/${p.id}" data-tip="${p.title}"><span class="wx-pin__dot wx-st--${p.status}"></span><span>${p.title}</span></a>
+      <button type="button" class="wx-pin__rm" data-unpin="${p.id}" aria-label="${t('wx.pin.off')}" title="${t('wx.pin.off')}">${icon('x')}</button></div>`)}`)
+    : String(html`<p class="wx-side__hint">${t('wx.side.pinnedEmpty')}</p>`);
+  $$('[data-unpin]', box).forEach((b) => b.addEventListener('click', (e) => { e.preventDefault(); e.stopPropagation(); togglePin(auth.user.id, b.dataset.unpin); }));
+  highlight();
+}
+
+// ---------------------------------------------------------------------
+// Breadcrumbs: space / (Studio) / page (/ detail title — sent by detail views via 'af:crumb')
+// ---------------------------------------------------------------------
+let crumbPath = '/overview'; let crumbTitle = 'nav.overview'; let crumbExtra = '';
 function paintCrumbs() {
   if (!root) return;
   const nav = navFor(crumbPath);
-  const g = $('[data-crumb-group]', root); const pg = $('[data-crumb-page]', root); const ex = $('[data-crumb-extra]', root);
-  if (!g || !pg) return;
-  g.textContent = nav ? t(nav.group.group) : '';
-  g.hidden = !nav;
+  const parent = $('[data-crumb-parent]', root); const pg = $('[data-crumb-page]', root); const ex = $('[data-crumb-extra]', root);
+  if (!pg) return;
+  const hasParent = !!(nav && !nav.group.side);
+  parent.hidden = !hasParent;
+  if (hasParent) { parent.textContent = t('nav.studio'); parent.href = '#' + nav.group.parent; }
   pg.href = '#' + (nav ? nav.item.path : crumbPath);
-  $('#af-title', root).textContent = t(crumbTitle);
+  $('#af-title', root).textContent = nav ? label(nav.item) : t(crumbTitle);
   ex.textContent = crumbExtra; ex.hidden = !crumbExtra;
   pg.classList.toggle('is-link', !!crumbExtra);
 }
@@ -266,14 +409,16 @@ const onCrumb = (e) => { crumbExtra = String(e.detail?.label || '').slice(0, 120
 function paintIdentity() {
   const p = auth.profile || {};
   const name = p.full_name || auth.user?.email || '';
-  $$('.af-side__who b, .af-pop__me b', root).forEach((b) => (b.textContent = name));
-  $$('.af-side__user', root).forEach((b) => { b.dataset.tip = name; });
+  $$('.wx-me__who b', root).forEach((b) => (b.textContent = name));
+  $$('.wx-me', root).forEach((b) => { b.dataset.tip = name; });
   $$('[data-avatar]', root).forEach((a) => (a.textContent = initials(name)));
+  $$('[data-ws-av], .wx-nav__item--space.is-current .wx-mini-av', root).forEach((a) => (a.textContent = initials(name)));
   paintAvatar();
 }
 
 function togglePop(name, anchor) {
   const panel = $(`[data-pop-panel="${name}"]`, root);
+  if (!panel) return;
   const open = panel.hidden;
   closePops();
   if (!open) return;
@@ -284,7 +429,7 @@ function togglePop(name, anchor) {
   panel.hidden = false; anchor?.setAttribute('aria-expanded', 'true');
   requestAnimationFrame(() => panel.classList.add('is-open'));
   if (name === 'notif') loadNotifications();
-  if (name === 'account' || name === 'profile') setTimeout(() => $('[role=menuitem]', panel)?.focus({ preventScroll: true }), 60);
+  if (name !== 'notif') setTimeout(() => $('[role=menuitem]', panel)?.focus({ preventScroll: true }), 60);
 }
 function closePops() {
   $$('.af-pop', root || document).forEach((p) => { p.classList.remove('is-open'); p.hidden = true; });
@@ -297,15 +442,21 @@ export function setActive(path, titleKey) {
   crumbPath = path; crumbTitle = titleKey; crumbExtra = ''; paintCrumbs();
   if (path !== '/settings') sessionStorage.setItem('af.lastRoute', location.hash || '#/overview');
   if (path !== '/settings' && !path.startsWith('/ai')) sessionStorage.setItem('af.prevRoute', location.hash || '#/overview');
-  document.title = `${t(titleKey)} — AF STUDIO`;
+  const m = /^\/projects\/([\w-]{8,64})$/.exec(path);
+  if (m && auth.user) recordVisit(auth.user.id, m[1]);
+  const nav = navFor(path);
+  document.title = `${nav ? label(nav.item) : t(titleKey)} — AF STUDIO`;
   highlight(path);
   closePops();
 }
 let lastPath = '/overview';
 function highlight(path = lastPath) {
   lastPath = path;
+  if (!root) return;
+  const side = sidePathFor(path);
   $$('[data-path]', root).forEach((a) => {
-    const on = path === a.dataset.path || path.startsWith(a.dataset.path + '/');
+    const p = a.dataset.path;
+    const on = a.closest('.wx-pin') ? path === p : (side === p || side.startsWith(p + '/'));
     a.classList.toggle('is-active', on);
     if (on) a.setAttribute('aria-current', 'page'); else a.removeAttribute('aria-current');
   });
@@ -378,7 +529,7 @@ async function loadNotifications() {
 }
 
 function paintNotifs() {
-  const list = $('.af-notif-list', root);
+  const list = root && $('.af-notif-list', root);
   if (!list) return;
   const dot = $('.af-dot-count', root);
   dot.hidden = !unreadNotifs; dot.textContent = unreadNotifs > 9 ? '9+' : String(unreadNotifs);
@@ -394,6 +545,7 @@ function paintNotifs() {
   }));
 }
 export const getNotifs = () => notifs;
+export const unreadCounts = () => ({ notifications: unreadNotifs, messages: unreadMsgs });
 
 function paintBadges() {
   if (!root) return;

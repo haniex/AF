@@ -1,7 +1,7 @@
 // =====================================================================
 // AF STUDIO — mobile E2E check (Playwright). Run on YOUR computer:
 //   npm i -D @playwright/test && npx playwright install chromium webkit
-//   AF_URL=https://haniex.github.io/AF-STUDIO/ AF_EMAIL=you@mail AF_PASSWORD=... \
+//   AF_URL=https://haniex.github.io/AF/ AF_EMAIL=you@mail AF_PASSWORD=... \
 //     npx playwright test -c tests/mobile/playwright.config.mjs
 // Without AF_EMAIL / AF_PASSWORD only the sign-in screen is checked.
 // Nothing is created or sent: no AI requests, no uploads, no messages.
@@ -11,7 +11,7 @@ import { test, expect } from '@playwright/test';
 import fs from 'node:fs';
 import path from 'node:path';
 
-const BASE = (process.env.AF_URL || 'https://haniex.github.io/AF-STUDIO/').replace(/\/?$/, '/');
+const BASE = (process.env.AF_URL || 'https://haniex.github.io/AF/').replace(/\/?$/, '/');
 const EMAIL = process.env.AF_EMAIL || ''; const PASSWORD = process.env.AF_PASSWORD || '';
 const WIDTHS = [320, 360, 375, 390, 414, 430, 768];
 const ROUTES = ['/overview', '/recent', '/portfolio', '/services', '/ai', '/builder', '/calculator', '/lab', '/projects', '/files',
@@ -75,7 +75,7 @@ for (const w of WIDTHS) {
       await page.click('.pub-signin'); await page.waitForSelector('.acc-sheet:not([hidden]) #email');
       await page.fill('#email', EMAIL); await page.fill('#password', PASSWORD);
       await page.click('.acc-form [type=submit]');
-      await page.waitForSelector('#af-app:not([hidden]) .af-tabbar', { timeout: 30000 });
+      await page.waitForSelector('#af-app:not([hidden]) .wx-tabbar', { timeout: 30000 });
       for (const r of ROUTES) {
         await page.goto(BASE + 'index.html#' + r);
         await page.waitForTimeout(1600); // lazy view + data
@@ -89,7 +89,7 @@ for (const w of WIDTHS) {
       }
       // drawer, account sheet, settings center, AF AI composer focus
       await page.goto(BASE + 'index.html#/overview'); await page.waitForTimeout(800);
-      await page.click('.af-tabbar [data-open-nav]');
+      await page.click('.wx-tabbar [data-open-nav]');
       await expect(page.locator('body')).toHaveClass(/af-nav-open/);
       await page.click('.af-side__user'); await page.waitForTimeout(300);
       await page.screenshot({ path: path.join(OUT, `${w}-account-sheet.png`) });
@@ -111,7 +111,7 @@ test.describe('desktop regression', () => {
     await page.waitForSelector('.pub-hero, #af-app:not([hidden])', { timeout: 20000 });
     await page.screenshot({ path: path.join(OUT, `1440-access.png`) });
     const m = await measure(page); report.push({ w: 1440, route: 'access', ...m });
-    expect(await page.locator('.af-tabbar').isVisible().catch(() => false)).toBe(false);
+    expect(await page.locator('.wx-tabbar').isVisible().catch(() => false)).toBe(false);
   });
 });
 

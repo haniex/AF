@@ -15,6 +15,7 @@ import { setUsage, fetchUsage, fmtDuration } from '../core/ai-usage.js';
 import { mountUsage } from '../components/usage-meter.js';
 import { openSettingsCenter } from '../components/settings-center.js';
 import { renderAnswer, toPlainText, downloadText, safeFileName, extFor } from '../core/ai-render.js';
+import { takeAiLaunch } from '../core/launch.js';
 import { OUTPUT_TYPES, SCOPES, AF_ONLY, groupByDate, filterConversations, effectiveScope, safeSourceUrl, requestIdFor, UNCERTAIN_ERRORS, saveStatus } from '../core/ai-chat-utils.js';
 
 export { OUTPUT_TYPES, groupByDate, filterConversations, effectiveScope };
@@ -487,8 +488,14 @@ export async function render(el, { params }) {
   cleanups.push(() => window.removeEventListener('af:ai-history-cleared', onCleared));
 
   paintMode();
+  // 2A: a request prepared on Overview / «Создать» (one-shot; only for a new chat)
+  const launch = conversationId ? null : takeAiLaunch();
+  if (launch?.mode === 'create') setMode('create', launch.type);
+  if (launch?.text) { ta.value = launch.text; autosize(); }
   await Promise.all([loadList(), loadConversation()]);
   if (!isMobile()) ta.focus({ preventScroll: true });
+  if (launch?.text) ta.setSelectionRange(ta.value.length, ta.value.length);
+  if (launch?.send && ta.value.trim()) send();
   if (!reducedMotion()) root.classList.add('is-ready');
   return () => cleanups.forEach((fn) => { try { fn(); } catch (_) { /* noop */ } });
 }
