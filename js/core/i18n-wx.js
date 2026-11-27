@@ -35,7 +35,7 @@ export const WX = {
       "themeDark": "Тёмная тема"
     },
     "top": {
-      "search": "Поиск по проектам, файлам, чатам…"
+      "search": "Поиск по проектам, документам, задачам…"
     },
     "tab": {
       "overview": "Обзор",
@@ -52,11 +52,17 @@ export const WX = {
     "create": {
       "title": "Создать",
       "project": "Проект",
-      "projectHint": "Заявка на 3D-визуализацию",
+      "projectHint": "Документы, файлы и задачи в одном месте",
       "chat": "AI-чат",
       "chatHint": "Новый диалог с AF AI",
       "document": "Документ",
-      "documentHint": "Черновик с AF AI",
+      "documentHint": "Пустой документ в редакторе",
+      "task": "Задача",
+      "taskHint": "Со сроком, приоритетом и проектом",
+      "aidoc": "Документ с AF AI",
+      "aidocHint": "Черновик, который напишет AF AI",
+      "request": "Заявка в студию",
+      "requestHint": "Заказ 3D-визуализации AF STUDIO",
       "site": "Сайт или страница",
       "siteHint": "HTML-код страницы с AF AI",
       "slides": "Презентация",
@@ -64,7 +70,7 @@ export const WX = {
       "moodboard": "Мудборд",
       "moodboardHint": "Доска референсов",
       "upload": "Загрузить файлы",
-      "uploadHint": "Изображения, PDF, документы, 3D",
+      "uploadHint": "PDF, таблицы, презентации, изображения, архивы",
       "sitePrefix": "Создай HTML-страницу: ",
       "slidesPrefix": "Подготовь структуру презентации с текстом для каждого слайда. Тема: ",
       "uploading": "Загружаем файлы: {n}…",
@@ -144,6 +150,7 @@ export const WX = {
         "three": "3D"
       },
       "d": {
+        "orders": "Ваши заявки, согласование рендеров и переписка",
         "builder": "Пошаговая заявка на проект",
         "calculator": "Ориентировочная стоимость и сроки",
         "moodboard": "Доски с референсами и экспортом в PDF",
@@ -169,7 +176,7 @@ export const WX = {
       "themeDark": "Dark theme"
     },
     "top": {
-      "search": "Search projects, files, chats…"
+      "search": "Search projects, documents, tasks…"
     },
     "tab": {
       "overview": "Overview",
@@ -186,11 +193,17 @@ export const WX = {
     "create": {
       "title": "Create",
       "project": "Project",
-      "projectHint": "3D visualization request",
+      "projectHint": "Documents, files and tasks in one place",
       "chat": "AI chat",
       "chatHint": "New conversation with AF AI",
       "document": "Document",
-      "documentHint": "Draft with AF AI",
+      "documentHint": "A blank document in the editor",
+      "task": "Task",
+      "taskHint": "With a due date, priority and project",
+      "aidoc": "Document with AF AI",
+      "aidocHint": "A draft written by AF AI",
+      "request": "Studio request",
+      "requestHint": "Order a 3D visualization from AF STUDIO",
       "site": "Website or page",
       "siteHint": "HTML code of a page with AF AI",
       "slides": "Presentation",
@@ -198,7 +211,7 @@ export const WX = {
       "moodboard": "Moodboard",
       "moodboardHint": "Reference board",
       "upload": "Upload files",
-      "uploadHint": "Images, PDF, documents, 3D",
+      "uploadHint": "PDF, spreadsheets, presentations, images, archives",
       "sitePrefix": "Create an HTML page: ",
       "slidesPrefix": "Prepare a presentation outline with copy for every slide. Topic: ",
       "uploading": "Uploading files: {n}…",
@@ -278,6 +291,7 @@ export const WX = {
         "three": "3D"
       },
       "d": {
+        "orders": "Your requests, render approvals and messages",
         "builder": "Step-by-step project request",
         "calculator": "Estimated price and timing",
         "moodboard": "Reference boards with PDF export",

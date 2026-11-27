@@ -11,6 +11,7 @@ import { runCreate } from '../app/shell.js';
 
 const GROUPS = [
   { id: 'create', items: [
+    { path: '/orders', icon: 'portfolio', key: 'orders', count: 'orders' },
     { path: '/builder', icon: 'builder', key: 'builder' },
     { path: '/calculator', icon: 'calc', key: 'calculator' },
     { path: '/moodboard', icon: 'mood', key: 'moodboard', count: 'boards' },
@@ -29,7 +30,7 @@ export async function render(el) {
   el.innerHTML = String(html`
     <header class="af-page-head wx-page-head"><div><h2>${t('nav.studio')}</h2><p>${t('wx.studio.sub')}</p></div>
       <div class="af-row"><button type="button" class="wx-btn" data-ai-create>${icon('ai')}<span>${t('wx.studio.ai')}</span></button>
-        <a class="wx-btn wx-btn--primary" href="#/builder">${icon('plus')}<span>${t('ws.newProject')}</span></a></div></header>
+        <a class="wx-btn wx-btn--primary" href="#/builder">${icon('plus')}<span>${t('w3.studio.newRequest')}</span></a></div></header>
     <div class="wx-studio">${GROUPS.map((g) => html`<section class="wx-studio__group" aria-labelledby="st-${g.id}">
       <h3 class="wxo-label" id="st-${g.id}">${t('wx.studio.g.' + g.id)}</h3>
       <div class="wx-studio__list">${g.items.map((it) => html`<a class="wx-tool" href="#${it.path}">
@@ -38,15 +39,17 @@ export async function render(el) {
         ${it.count ? html`<em class="wxo-count" data-count="${it.count}" hidden></em>` : ''}${icon('arrowR')}</a>`)}</div>
     </section>`)}</div>
     <p class="wxo-note" data-draft hidden></p>`);
-  $('[data-ai-create]', el).addEventListener('click', () => runCreate('document'));
+  $('[data-ai-create]', el).addEventListener('click', () => runCreate('aidoc'));
 
   const setCount = (k, n) => { const b = el.querySelector(`[data-count="${k}"]`); if (b && n) { b.hidden = false; b.textContent = String(n); } };
-  const [boards, works, favs, draft] = await Promise.allSettled([
+  const [boards, works, favs, draft, orders] = await Promise.allSettled([
     supabase.from('moodboards').select('id', { count: 'exact', head: true }).eq('user_id', auth.user.id).then((r) => { if (r.error) throw r.error; return r.count; }),
     getPortfolio(), getFavorites(), getDraft(),
+    supabase.from('projects').select('id', { count: 'exact', head: true }).eq('client_id', auth.user.id).then((r) => { if (r.error) throw r.error; return r.count; }),
   ]);
   if (!el.isConnected) return undefined;
   if (boards.status === 'fulfilled') setCount('boards', boards.value);
+  if (orders.status === 'fulfilled') setCount('orders', orders.value);
   if (works.status === 'fulfilled') setCount('works', works.value.length);
   if (favs.status === 'fulfilled') setCount('favs', favs.value.size);
   if (draft.status === 'fulfilled' && draft.value && Object.keys(draft.value).length) {

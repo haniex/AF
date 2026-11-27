@@ -1,3 +1,6 @@
+> **Phase 3 (рабочее пространство, 28.11.2026):** проекты, папки, документы, файлы, задачи, поиск — `docs/PHASE-3-WORKSPACE.md`.
+> Миграция: `supabase/migrations/20261128000001_workspace.sql`, откат: `supabase/rollback/20261128000001_workspace_down.sql`.
+>
 # AF STUDIO
 
 > **Phase 1A (стабилизация, 27.11.2026).** Актуальные документы:

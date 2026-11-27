@@ -879,3 +879,72 @@ test('2C cinema: hero windows, five film chapters, seven feature demos, reduced 
   assert.ok(cin.includes('IntersectionObserver') && cin.includes("document.addEventListener('visibilitychange'"), 'demos pause off-screen and in hidden tabs');
   assert.ok(!/<video|\.mp4|\.webm/.test(cin), 'no fake video');
 });
+
+
+// =====================================================================
+// Phase 3 — universal workspace
+// =====================================================================
+const M3 = await import('../js/core/ws-model.js');
+
+test('Phase 3 model: uploads are checked like on the server (type, size, safe names)', () => {
+  assert.equal(M3.checkUpload({ name: 'run.exe', size: 10 }).error, 'w3.err.file_type');
+  assert.equal(M3.checkUpload({ name: 'page.html', size: 10 }).error, 'w3.err.file_type', 'no HTML in user files');
+  assert.equal(M3.checkUpload({ name: 'a.pdf', size: 0 }).error, 'w3.err.file_empty');
+  assert.equal(M3.checkUpload({ name: 'a.pdf', size: 51 * 1048576 }).error, 'w3.err.file_too_big');
+  assert.equal(M3.checkUpload({ name: 'Plan.XLSX', size: 5 }).ext, 'xlsx');
+  assert.equal(M3.checkUpload({ name: 'scene.blend', size: 5 }).mime, 'application/octet-stream');
+  const n = M3.safeName('../../Отчёт <script>.pdf');
+  assert.ok(n.endsWith('.pdf') && !/[/<>\\]/.test(n), n);
+  const sql = readFileSync(join(ROOT, 'supabase/migrations/20261128000001_workspace.sql'), 'utf8');
+  for (const ext of M3.ALLOWED_EXT) assert.ok(sql.includes(`'${ext}'`), 'server allowlist has ' + ext);
+});
+
+test('Phase 3 model: folders, deadlines, board order, calendar, highlight', () => {
+  const F = [{ id: 'a', name: 'A', project_id: null, parent_id: null }, { id: 'b', name: 'B', project_id: null, parent_id: 'a' }, { id: 'c', name: 'C', project_id: null, parent_id: 'b' }];
+  assert.deepEqual(M3.folderPath(F, 'c').map((f) => f.id), ['a', 'b', 'c']);
+  assert.deepEqual([...M3.subtreeIds(F, 'a')].sort(), ['a', 'b', 'c']);
+  assert.equal(M3.folderPath([{ id: 'x', parent_id: 'y' }, { id: 'y', parent_id: 'x' }], 'x').length, 2, 'cycles never loop');
+  const today = new Date(2026, 10, 28);
+  assert.equal(M3.dueState({ due_date: '2026-11-27', status: 'todo' }, today), 'overdue');
+  assert.equal(M3.dueState({ due_date: '2026-11-27', status: 'done' }, today), null);
+  const T = [{ id: 1, due_date: '2026-12-01', status: 'todo', priority: 'low' }, { id: 2, due_date: '2026-11-20', status: 'todo', priority: 'high' }, { id: 3, due_date: '2027-03-01', status: 'todo' }, { id: 4, due_date: '2026-11-29', status: 'done' }];
+  assert.deepEqual(M3.upcoming(T, 14, today).map((x) => x.id), [2, 1]);
+  assert.equal(M3.between(1, 3), 2); assert.equal(M3.between(null, null), 1000);
+  const g = M3.monthGrid(2026, 10); assert.equal(g.length, 42); assert.equal(g[0].iso, '2026-10-26');
+  assert.equal(M3.highlight('Ёлка <b>', 'елка'), '<mark>Ёлка</mark> &lt;b&gt;', 'escaped, ё-insensitive');
+  assert.deepEqual(M3.progress([{ status: 'done' }, { status: 'todo' }]), { all: 2, done: 1, pct: 50 });
+});
+
+test('Phase 3 database: own tables only, RLS everywhere, private bucket, rollback exists', () => {
+  const sql = readFileSync(join(ROOT, 'supabase/migrations/20261128000001_workspace.sql'), 'utf8');
+  const tables = [...sql.matchAll(/create table if not exists public\.(ws_\w+)/g)].map((m) => m[1]);
+  assert.equal(tables.length, 11);
+  for (const tb of tables) assert.ok(sql.includes(`'${tb}'`), 'RLS loop covers ' + tb);
+  assert.ok(/alter table public\.%I enable row level security/.test(sql));
+  assert.ok(!/drop table|alter table public\.(projects|files|favorites|profiles)\b/i.test(sql), 'old tables are never changed');
+  assert.ok(sql.includes("('workspace-files', 'workspace-files', false") && sql.includes('public = false'), 'bucket is private');
+  assert.ok(!/wsf_\w+" on storage\.objects for update/.test(sql), 'no overwrite of uploaded objects');
+  assert.ok(sql.includes('security invoker') && sql.includes('function public.ws_search'), 'search respects RLS');
+  assert.ok(sql.includes("metadata->>'size'") && sql.includes("metadata->>'mimetype'"), 'size and type come from Storage');
+  assert.ok(sql.includes('revoke all on public.ws_workspaces') && sql.includes('from anon'), 'anon gets nothing');
+  const down = readFileSync(join(ROOT, 'supabase/rollback/20261128000001_workspace_down.sql'), 'utf8');
+  for (const tb of tables) assert.ok(down.includes('public.' + tb), 'rollback drops ' + tb);
+  const del = readFileSync(join(ROOT, 'supabase/functions/delete-account/index.ts'), 'utf8');
+  assert.ok(del.includes("'workspace-files'"), 'account deletion removes workspace files');
+});
+
+test('Phase 3 routes: every workspace page is routed; old order links keep working', () => {
+  const main = readFileSync(join(ROOT, 'js/main.js'), 'utf8');
+  for (const p of ['/projects', '/projects/:id', '/documents', '/documents/:id', '/files', '/tasks', '/favorites', '/recent', '/trash', '/orders', '/orders/files']) assert.ok(main.includes(`['${p}',`), p);
+  const pr = readFileSync(join(ROOT, 'js/views/ws-project.js'), 'utf8');
+  assert.ok(pr.includes("import('./project-detail.js')"), 'an order id on /projects/:id opens the order page');
+  const cmd = readFileSync(join(ROOT, 'js/components/command.js'), 'utf8');
+  for (const tp of ['project', 'document', 'folder', 'file', 'task']) assert.ok(cmd.includes(`'${tp}'`), 'search finds ' + tp);
+  assert.ok(cmd.includes('highlight(') && cmd.includes('WS.search('), 'highlight + server search through the API');
+  const doc = readFileSync(join(ROOT, 'js/views/ws-doc.js'), 'utf8');
+  assert.ok(doc.includes('sanitizeHtml(body.innerHTML)') && doc.includes("base: doc.updated_at"), 'sanitized saves with conflict detection');
+  const san = readFileSync(join(ROOT, 'js/core/ws-sanitize.js'), 'utf8');
+  for (const bad of ['script', 'iframe', 'style']) assert.ok(san.includes(`'${bad}'`), 'sanitizer drops ' + bad);
+  const h = readFileSync(join(ROOT, 'index.html'), 'utf8');
+  assert.ok(h.indexOf('css/ws3.css') > h.indexOf('css/workspace.css'), 'workspace layer after the Phase 2 layer');
+});

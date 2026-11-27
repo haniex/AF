@@ -1,5 +1,6 @@
 // AF STUDIO — i18n (RU/EN). Static UI strings live here; DB content uses *_ru / *_en columns.
 import { WX, WX_NAV } from './i18n-wx.js';
+import { W3, W3_NAV } from './i18n-ws3.js';
 const DICT = {
   ru: {
     brand: { studio: 'AF STUDIO', tagline: 'Платформа 3D-визуализации' },
@@ -153,7 +154,7 @@ const DICT = {
       bottle: 'Флакон', knot: 'Узел', headset: 'Наушники', localNote: 'Файл открывается только в вашем браузере и никуда не загружается.',
     },
     projects: {
-      title: 'Мои проекты', sub: 'Все заявки и проекты со статусами и материалами.', empty: 'У вас пока нет проектов',
+      title: 'Заказы студии', sub: 'Ваши заявки на 3D-визуализацию: статусы, согласование рендеров и переписка.', empty: 'Заказов в студии пока нет',
       emptySub: 'Опишите задачу в конструкторе — это займёт пару минут.', created: 'Создан', updated: 'Обновлён', service: 'Услуга',
       tabOverview: 'Обзор', tabFiles: 'Файлы', tabReview: 'Согласование', tabMessages: 'Переписка', tabHistory: 'История',
       spec: 'Техническое задание', estimate: 'Оценка из калькулятора', budget: 'Бюджет', deadline: 'Срок', moodboards: 'Мудборды',
@@ -165,7 +166,7 @@ const DICT = {
       markerMode: 'Режим меток', studio: 'Студия', you: 'Вы', all: 'Все статусы', filter: 'Фильтр',
     },
     files: {
-      title: 'Файлы', preview: 'Открыть предпросмотр: {name}', sub: 'Референсы, ТЗ, материалы и итоговые файлы ваших проектов.', all: 'Все', kinds: {
+      title: 'Файлы заказов', preview: 'Открыть предпросмотр: {name}', sub: 'Референсы, ТЗ, материалы и итоговые рендеры ваших заказов в студии.', all: 'Все', kinds: {
         reference: 'Референс', image: 'Изображение', brief: 'ТЗ', material: 'Материал', moodboard: 'Мудборд', render: 'Рендер', final: 'Итоговый',
       }, kind: 'Тип', project: 'Проект', noProject: 'Без проекта', deleteConfirm: 'Удалить файл «{name}»?', protected: 'Файл передан студией и защищён от изменений.',
     },
@@ -486,7 +487,7 @@ const DICT = {
       localNote: 'The file opens only in your browser and is not uploaded anywhere.',
     },
     projects: {
-      title: 'My Projects', sub: 'All requests and projects with statuses and materials.', empty: 'You have no projects yet', emptySub: 'Describe your task in the builder — it takes a couple of minutes.',
+      title: 'Studio orders', sub: 'Your 3D visualization requests: statuses, render approvals and messages.', empty: 'No studio orders yet', emptySub: 'Describe your task in the builder — it takes a couple of minutes.',
       created: 'Created', updated: 'Updated', service: 'Service', tabOverview: 'Overview', tabFiles: 'Files', tabReview: 'Review', tabMessages: 'Messages', tabHistory: 'History',
       spec: 'Technical specification', estimate: 'Calculator estimate', budget: 'Budget', deadline: 'Deadline', moodboards: 'Moodboards', history: 'Status history',
       finalBadge: 'Final · protected', uploadRef: 'Add materials', noFiles: 'No files yet', noRounds: 'Renders for approval will appear here.', version: 'Version {v}',
@@ -495,7 +496,7 @@ const DICT = {
       changesRequested: 'Changes requested', pending: 'Awaiting decision', markerMode: 'Marker mode', studio: 'Studio', you: 'You', all: 'All statuses', filter: 'Filter',
     },
     files: {
-      title: 'Files', preview: 'Open preview: {name}', sub: 'References, briefs, materials and final files of your projects.', all: 'All', kinds: {
+      title: 'Order files', preview: 'Open preview: {name}', sub: 'References, briefs, materials and final renders of your studio orders.', all: 'All', kinds: {
         reference: 'Reference', image: 'Image', brief: 'Brief', material: 'Material', moodboard: 'Moodboard', render: 'Render', final: 'Final',
       }, kind: 'Type', project: 'Project', noProject: 'No project', deleteConfirm: 'Delete file “{name}”?', protected: 'Delivered by the studio and protected from changes.',
     },
@@ -689,6 +690,8 @@ const DICT = {
 
 // 2A: workspace interface strings (separate file, same structure check)
 for (const l of ['ru', 'en']) { DICT[l].wx = WX[l]; Object.assign(DICT[l].nav, WX_NAV[l]); }
+// Phase 3: universal workspace strings
+for (const l of ['ru', 'en']) { DICT[l].w3 = W3[l]; Object.assign(DICT[l].nav, W3_NAV[l]); }
 
 const LANG_KEY = 'af.lang'; // own key: independent from the old site on the same domain
 let current = localStorage.getItem(LANG_KEY) === 'en' ? 'en' : 'ru';

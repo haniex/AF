@@ -42,6 +42,9 @@ Deno.serve(async (req) => {
 
   await removeFolder(db, 'project-files', user.id);
   await removeFolder(db, 'avatars', user.id);
+  // Phase 3: files of the user's own workspaces (rows are removed by the cascade of the account)
+  const { data: spaces } = await db.from('ws_workspaces').select('id').eq('owner_id', user.id);
+  for (const s of spaces ?? []) await removeFolder(db, 'workspace-files', s.id);
   const { error } = await db.auth.admin.deleteUser(user.id);
   if (error) return json(req, { error: 'server_error' }, 500);
   return json(req, { ok: true });

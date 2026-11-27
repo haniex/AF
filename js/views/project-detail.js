@@ -14,7 +14,7 @@ export async function render(el, { params, query }) {
   el.innerHTML = String(skeleton(1, 'af-skel-card'));
   let p, services;
   try { [p, services] = await Promise.all([getProject(params.id), getServices()]); } catch { el.innerHTML = String(errorState()); return; }
-  if (!p) { el.innerHTML = String(emptyState(t('errors.not_found'), '', html`<a class="af-btn af-btn--ghost" href="#/projects">${t('projects.title')}</a>`)); return; }
+  if (!p) { el.innerHTML = String(emptyState(t('errors.not_found'), '', html`<a class="af-btn af-btn--ghost" href="#/orders">${t('projects.title')}</a>`)); return; }
   const svc = services.find((s) => s.id === p.service_id);
   const defTab = getPreferences().workspace.project_default_tab; // 3.0: default tab (explicit ?tab= wins)
   let tab = TABS.includes(query.tab) ? query.tab : (TABS.includes(defTab) ? defTab : 'overview');

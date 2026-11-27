@@ -20,7 +20,9 @@ import { mountAccountMenu } from '../components/account-menu.js';
 import { openShortcuts, openHelp } from '../components/help.js';
 import { openPalette } from '../components/command.js';
 import { wxIcon } from '../core/wx-icons.js';
-import { getPins, togglePin, recordVisit } from '../core/local-store.js';
+import { recordVisit } from '../core/local-store.js';
+import * as WS from '../core/ws-api.js';
+import { projectDialog, taskDialog, uploadMany, typeIcon, projectBadge, hrefOf, titleOf } from '../components/ws-ui.js';
 import { setAiLaunch } from '../core/launch.js';
 
 // 2A navigation. `side: false` groups are not listed in the sidebar (they live inside «Студия»),
@@ -29,25 +31,31 @@ export const NAV = [
   { id: 'main', group: 'nav.gWorkspace', side: true, items: [
     { path: '/overview', key: 'overview', icon: 'home' },
     { path: '/projects', key: 'projectsNav', icon: 'projects' },
-    { path: '/ai', key: 'assistant', icon: 'ai' },
     { path: '/documents', key: 'documents', icon: 'wx:doc' },
     { path: '/files', key: 'files', icon: 'files' },
     { path: '/tasks', key: 'tasks', icon: 'wx:tasks' },
+    { path: '/ai', key: 'assistant', icon: 'ai' },
     { path: '/studio', key: 'studio', icon: 'wx:studio' },
     { path: '/lab', key: 'lab', icon: 'lab' },
   ] },
   { id: 'inbox', group: 'nav.gInbox', side: true, items: [
     { path: '/notifications', key: 'inbox', icon: 'inbox', badge: 'notif' },
     { path: '/messages', key: 'messages', icon: 'messages', badge: 'messages' },
+  ] },
+  // Phase 3: everything the user keeps across projects
+  { id: 'lib', group: 'nav.gLibrary', side: true, items: [
     { path: '/recent', key: 'recent', icon: 'clock' },
+    { path: '/favorites', key: 'favorites', icon: 'wx:star' },
+    { path: '/trash', key: 'trash', icon: 'trash' },
   ] },
   { id: 'studio', group: 'nav.studio', side: false, parent: '/studio', items: [
+    { path: '/orders', key: 'orders', icon: 'portfolio' },
+    { path: '/orders/files', key: 'orderFiles', icon: 'files' },
     { path: '/portfolio', key: 'portfolio', icon: 'portfolio' },
     { path: '/services', key: 'services', icon: 'services' },
     { path: '/builder', key: 'builder', icon: 'builder' },
     { path: '/calculator', key: 'calculator', icon: 'calc' },
     { path: '/moodboard', key: 'moodboard', icon: 'mood' },
-    { path: '/favorites', key: 'favorites', icon: 'heart' },
   ] },
 ];
 const MOBILE_TABS = ['/overview', '/projects', '/ai', '/tasks'];
@@ -56,8 +64,11 @@ const closedSecs = () => { try { return new Set(JSON.parse(localStorage.getItem(
 
 /** nav item for a route (detail routes map to their list page) */
 export function navFor(path) {
-  for (const g of NAV) for (const it of g.items) if (path === it.path || path.startsWith(it.path + '/')) return { group: g, item: it };
-  return null;
+  let best = null;
+  for (const g of NAV) for (const it of g.items) {
+    if ((path === it.path || path.startsWith(it.path + '/')) && (!best || it.path.length > best.item.path.length)) best = { group: g, item: it };
+  }
+  return best;
 }
 /** sidebar entry that is highlighted for a route (Studio tools highlight «Студия») */
 const sidePathFor = (path) => { const n = navFor(path); return n ? (n.group.side ? n.item.path : n.group.parent) : path; };
@@ -65,7 +76,6 @@ const ico = (name) => (String(name).startsWith('wx:') ? wxIcon(name.slice(3)) : 
 const label = (it) => t('nav.' + it.key);
 
 let root; let channel; let offLang; let notifs = []; let unreadMsgs = 0; let unreadNotifs = 0; let docClick; let offPrefs; let menuCleanup = null;
-let projectsById = null;
 
 export function mountShell(el) {
   root = el;
@@ -86,7 +96,7 @@ export function mountShell(el) {
   offPrefs = onPreferencesChange(() => paintSideToggle());
   window.addEventListener('af:onboarding', onTour);
   window.addEventListener('af:crumb', onCrumb);
-  window.addEventListener('af:pins', onPins);
+  window.addEventListener('ws:favorites', onPins);
   window.addEventListener('af:theme', paintThemeItem);
   bindUiSounds();
   return $('#af-view', root);
@@ -98,14 +108,14 @@ export function unmountShell() {
   menuCleanup?.(); menuCleanup = null;
   window.removeEventListener('af:onboarding', onTour);
   window.removeEventListener('af:crumb', onCrumb);
-  window.removeEventListener('af:pins', onPins);
+  window.removeEventListener('ws:favorites', onPins);
   window.removeEventListener('af:theme', paintThemeItem);
   if (channel) { supabase.removeChannel(channel); channel = null; }
   document.removeEventListener('click', docClick);
   document.removeEventListener('keydown', onKey);
   if (root) root.innerHTML = '';
   document.body.classList.remove('af-app-on', 'af-nav-open');
-  notifs = []; projectsById = null;
+  notifs = []; favItems = null;
 }
 
 // ---------------------------------------------------------------------
@@ -178,13 +188,18 @@ function createMenu() {
   return html`<div class="wx-menu" role="menu" aria-label="${t('wx.create.title')}">
     <p class="wx-menu__label">${t('wx.create.title')}</p>
     ${it('project', 'projects', 'project')}
-    ${it('chat', 'wx:chat', 'chat')}
     ${it('document', 'wx:doc', 'document')}
+    ${it('task', 'wx:tasks', 'task')}
+    ${it('upload', 'upload', 'upload')}
+    <div class="wx-menu__sep"></div>
+    <p class="wx-menu__label">AF AI</p>
+    ${it('chat', 'wx:chat', 'chat')}
+    ${it('aidoc', 'spark', 'aidoc')}
     ${it('site', 'wx:site', 'site')}
     ${it('slides', 'wx:slides', 'slides')}
-    ${it('moodboard', 'mood', 'moodboard')}
     <div class="wx-menu__sep"></div>
-    ${it('upload', 'upload', 'upload')}
+    ${it('request', 'builder', 'request')}
+    ${it('moodboard', 'mood', 'moodboard')}
   </div>`;
 }
 function spaceMenu() {
@@ -202,7 +217,7 @@ function render() {
   const name = p.full_name || auth.user?.email || '';
   const keepView = $('#af-view', root);
   const sideGroups = NAV.filter((g) => g.side);
-  const [mainG, inboxG] = sideGroups;
+  const [mainG, inboxG, libG] = sideGroups;
   root.innerHTML = String(html`
   <div class="wx" data-shell>
     <aside class="wx-side" id="wx-side" aria-label="${t('nav.menu')}">
@@ -220,7 +235,8 @@ function render() {
       <nav class="wx-nav" aria-label="${t('nav.menu')}">
         <div class="wx-nav__list">${mainG.items.map(navItem)}</div>
         ${section('inbox', t(inboxG.group), html`<div class="wx-nav__list">${inboxG.items.map(navItem)}</div>`)}
-        ${section('pins', t('wx.side.pinned'), html`<div class="wx-nav__list" data-pins><p class="wx-side__hint">${t('common.loading')}</p></div>`)}
+        ${section('lib', t(libG.group), html`<div class="wx-nav__list">${libG.items.map(navItem)}</div>`)}
+        ${section('pins', t('w3.side.favorites'), html`<div class="wx-nav__list" data-pins><p class="wx-side__hint">${t('common.loading')}</p></div>`)}
         ${section('spaces', t('wx.side.spaces'), html`<div class="wx-nav__list">
           <a class="wx-nav__item wx-nav__item--space is-current" href="#/overview" data-tip="${spaceName()}"><span class="wx-mini-av">${initials(name)}</span><span>${spaceName()}</span></a>
           ${auth.isAdmin ? html`<a class="wx-nav__item wx-nav__item--space" href="admin.html" data-tip="AF Admin"><span class="wx-mini-av">A</span><span>AF Admin</span>${wxIcon('ext')}</a>` : ''}</div>`)}
@@ -328,12 +344,19 @@ function paintThemeItem() {
 // ---------------------------------------------------------------------
 export function runCreate(kind) {
   document.body.classList.remove('af-nav-open');
-  if (kind === 'project') return navigate('/builder');
+  if (kind === 'project') { projectDialog().then((row) => { if (row) navigate('/projects/' + row.id); }); return undefined; }
+  if (kind === 'document') {
+    const m = /^\/projects\/([0-9a-f-]{36})$/i.exec(currentPath()); // inside a project → the new document belongs to it
+    WS.createDocument({ projectId: m ? m[1] : null }).then((d) => navigate('/documents/' + d.id), (e) => (e.code === 'bad_project' ? WS.createDocument({}).then((d) => navigate('/documents/' + d.id)) : toast(t(e.i18n || 'errors.generic'), 'err', 5000)));
+    return undefined;
+  }
+  if (kind === 'task') { taskDialog().then((r) => { if (r && !r.deleted) toast(t('w3.tk.created'), 'ok', 1500); }); return undefined; }
+  if (kind === 'request') return navigate('/builder');
   if (kind === 'moodboard') return navigate('/moodboard');
   if (kind === 'upload') { $('[data-create-file]', root)?.click(); return undefined; }
   const launch = {
     chat: { mode: 'chat' },
-    document: { mode: 'create', type: 'document' },
+    aidoc: { mode: 'create', type: 'document' },
     site: { mode: 'create', type: 'html_component', text: t('wx.create.sitePrefix') },
     slides: { mode: 'create', type: 'document', text: t('wx.create.slidesPrefix') },
   }[kind];
@@ -346,44 +369,43 @@ export function runCreate(kind) {
 async function onCreateFiles(e) {
   const input = e.currentTarget; const list = Array.from(input.files || []); input.value = '';
   if (!list.length) return;
-  toast(t('wx.create.uploading', { n: list.length }), 'info', 2500);
-  let ok = 0;
-  for (const f of list) {
-    try {
-      await uploadFile(f, { folder: 'general', kind: f.type.startsWith('image/') ? 'image' : (f.type === 'application/pdf' ? 'brief' : 'material') });
-      ok++;
-    } catch (err) { toast(`${f.name}: ${t(err.i18n || 'errors.generic', { mb: err.mb })}`, 'err', 6000); }
-  }
-  if (ok) {
-    toast(t('wx.create.uploaded', { n: ok }), 'ok', 3000);
+  // Phase 3: «Создать → Загрузить файлы» puts files into the workspace (inside the open project, if any)
+  const m = /^\/projects\/([0-9a-f-]{36})$/i.exec(currentPath());
+  let projectId = null;
+  if (m) { try { projectId = (await WS.getProject(m[1]))?.id || null; } catch (_) { projectId = null; } }
+  const rows = await uploadMany(list, { projectId });
+  if (rows.length) {
+    toast(t('wx.create.uploaded', { n: rows.length }), 'ok', 3000);
     window.dispatchEvent(new CustomEvent('af:files-changed'));
-    if (['/files', '/documents', '/overview'].includes(currentPath())) refreshRoute();
   }
 }
 
 // ---------------------------------------------------------------------
-// Pinned projects (this device; ids only — titles come from the live project list)
+// Phase 3: «Избранное» in the sidebar — the account's favorites from Supabase (any device)
 // ---------------------------------------------------------------------
-async function loadPinned(force = false) {
+let favItems = null;
+async function loadPinned() {
   if (!auth.user) return;
-  const pins = getPins(auth.user.id);
-  if (pins.length && (force || !projectsById || pins.some((id) => !projectsById.has(id)))) {
-    try { projectsById = new Map((await listProjects()).map((p) => [p.id, p])); } catch (_) { projectsById = projectsById || null; }
-  }
+  try {
+    const rows = (await WS.favoriteRows(true)).slice(0, 10);
+    const map = await WS.resolveEntities(rows);
+    favItems = rows.map((r) => ({ type: r.entity_type, row: map.get(r.entity_type + ':' + r.entity_id) })).filter((x) => x.row);
+  } catch (_) { favItems = []; }
   paintPins();
 }
 const onPins = () => loadPinned();
 function paintPins() {
   const box = root && $('[data-pins]', root); if (!box || !auth.user) return;
-  const pins = getPins(auth.user.id);
-  const rows = pins.map((id) => projectsById?.get(id)).filter(Boolean);
-  if (!pins.length) { box.innerHTML = String(html`<p class="wx-side__hint">${t('wx.side.pinnedEmpty')}</p>`); return; }
-  if (!projectsById) { box.innerHTML = String(html`<p class="wx-side__hint">${t('common.loading')}</p>`); return; }
-  box.innerHTML = rows.length ? String(html`${rows.map((p) => html`<div class="wx-pin">
-      <a class="wx-nav__item" href="#/projects/${p.id}" data-path="/projects/${p.id}" data-tip="${p.title}"><span class="wx-pin__dot wx-st--${p.status}"></span><span>${p.title}</span></a>
-      <button type="button" class="wx-pin__rm" data-unpin="${p.id}" aria-label="${t('wx.pin.off')}" title="${t('wx.pin.off')}">${icon('x')}</button></div>`)}`)
-    : String(html`<p class="wx-side__hint">${t('wx.side.pinnedEmpty')}</p>`);
-  $$('[data-unpin]', box).forEach((b) => b.addEventListener('click', (e) => { e.preventDefault(); e.stopPropagation(); togglePin(auth.user.id, b.dataset.unpin); }));
+  if (!favItems) { box.innerHTML = String(html`<p class="wx-side__hint">${t('common.loading')}</p>`); return; }
+  if (!favItems.length) { box.innerHTML = String(html`<p class="wx-side__hint">${t('w3.side.favoritesEmpty')}</p>`); return; }
+  box.innerHTML = String(html`${favItems.map((x) => { const href = hrefOf(x.type, x.row); return html`<div class="wx-pin">
+      <a class="wx-nav__item" href="${href}" data-path="${href.slice(1).split('?')[0]}" data-tip="${titleOf(x.type, x.row)}">${x.type === 'project' ? projectBadge(x.row, 'ws-pico--xs') : typeIcon(x.type)}<span>${titleOf(x.type, x.row)}</span></a>
+      <button type="button" class="wx-pin__rm" data-unpin="${x.type}:${x.row.id}" aria-label="${t('w3.c.unfav')}" title="${t('w3.c.unfav')}">${icon('x')}</button></div>`; })}`);
+  $$('[data-unpin]', box).forEach((b) => b.addEventListener('click', async (e) => {
+    e.preventDefault(); e.stopPropagation();
+    const [type, id] = b.dataset.unpin.split(':');
+    try { await WS.toggleFavorite(type, id); } catch (err) { toast(t(err.i18n || 'errors.generic'), 'err'); }
+  }));
   highlight();
 }
 
