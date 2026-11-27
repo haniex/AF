@@ -82,6 +82,36 @@ export const EN = {
     },
   },
 
+  cine: {
+    heroEyebrow: 'AI Workspace · Projects · Documents · 3D',
+    heroTitle: 'Create with AI.', heroAccent: 'Finish what you start.',
+    heroLead: 'AF STUDIO brings an AI assistant, projects, documents, files and 3D tools into one workspace. Fewer switches — more finished work.',
+    start: 'Get started free', explore: 'Explore features',
+    heroNote: 'Email sign-up · Free plan · No credit card',
+    heroLabel: 'Animated composition of the AF STUDIO interface with demo data',
+    film: {
+      eyebrow: 'The product in motion', title: 'See AF STUDIO at work.',
+      lead: 'An animation of the real interface with demo data — from the first question to an approved result.',
+      play: 'Play', pause: 'Pause', label: 'Animated demonstration of the AF STUDIO interface',
+      reduced: 'Animation is turned off in your system settings — final frames are shown.',
+      chapters: [['Workspace', 'Home and the Create menu'], ['AF AI', 'A question and a structured answer'], ['Create', 'A document in the right format'], ['Projects', 'A new version and approval'], ['3D Lab', 'Materials and light']],
+    },
+    feats: {
+      space: ['01', 'One workspace', 'Everything important on one screen.', 'Home gathers what you need right now: continue working, tasks, files and activity. Ctrl K finds a project, a file, a thread or an AF AI conversation.', ['A home page with what matters now', 'Search everything in a second', 'Dark and light theme, RU and EN']],
+      ai: ['02', 'AI Assistant', 'AF AI keeps the context of the conversation.', 'The assistant follows the dialogue and works in task-specific modes; in general mode it can search the web and show its sources. Turn search on and see how the answer changes.', ['Conversation history and search', 'Modes: chat, create, brief, estimate', 'Answer sources with web search']],
+      create: ['03', 'Create', 'Documents, presentations and pages from one request.', 'Pick a format — AF AI prepares the structure and the copy. An HTML page can be previewed right away and its code copied.', ['Structured documents and plans', 'A presentation outline with slide copy', 'An HTML page: code and preview']],
+      projects: ['04', 'Projects', 'A project lives in one place.', 'Stages, files, result approvals and history live inside the project. A new version arrives as a notification, the decision takes one click.', ['Eight clear stages', 'Files in private storage', 'Approvals with markers on the image']],
+      dev: ['05', 'Developer Tools', 'Code you can use right away.', 'AF AI writes syntax-highlighted code and gives it to you as a file with the right extension. Code in answers is never executed in the browser.', ['Highlighting for popular languages', 'Download as a file', 'Public API — in development']],
+      lab: ['06', '3D Lab', 'A creative 3D space in the browser.', 'glTF models with realistic materials, studio light and export. Switch the material or the light — below is a simplified demonstration.', ['PBR materials and glTF extensions', 'Studio light and view modes', 'Your own models open locally']],
+      collab: ['07', 'Collaboration', 'Discussion and approval next to the work.', 'Project messages update in real time, and changes are marked right on the image.', ['Real-time messages', 'Markers and comments on results', 'Team workspaces — in development']],
+    },
+    createTabs: { doc: 'Document', slides: 'Presentation', site: 'Website', app: 'App' },
+    appSoon: 'Building apps is not available yet. AF AI prepares code and HTML components today; an app builder is in development.',
+    web: 'Web search', webOn: 'On', webOff: 'Off',
+    lab: { mats: ['Clay', 'Gold', 'Chrome'], wire: 'Wireframe', light: 'Light', note: 'A simplified CSS demonstration. 3D Lab shows real glTF models.' },
+    replay: 'Replay', interactive: 'Click to try',
+  },
+
   home: {
     meta: 'AF STUDIO — a workspace with an AI assistant, projects, documents, files and a 3D Lab.',
     eyebrow: 'AI Workspace · Projects · Documents · 3D',

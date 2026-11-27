@@ -12,6 +12,7 @@ import { RU } from './content-ru.js';
 import { EN } from './content-en.js';
 import { preview } from './previews.js';
 import { hashPath } from './paths.js';
+import { heroStage, filmBlock, demoBlock, mountCinema } from './cinema.js';
 
 export const C = () => (getLang() === 'en' ? EN : RU);
 const fmt = (s, v = {}) => String(s).replace(/\{(\w+)\}/g, (_, k) => (v[k] ?? ''));
@@ -77,7 +78,7 @@ const menuItem = (menu, id) => MENUS.find((m) => m.id === menu).items.find((i) =
 const productPath = (id) => menuItem('product', id)[1];
 
 let root = null; let opts = {}; let offLang = null; let onHash = null; let onScroll = null; let onKey = null; let onDocClick = null;
-let io = null; let rotate = 0; let hoverTimer = 0; let openMenu = null;
+let io = null; let rotate = 0; let hoverTimer = 0; let openMenu = null; let cinemaOff = null;
 
 const signedIn = () => !!opts.signedIn;
 const ctaPath = () => (signedIn() ? '/overview' : '/signup');
@@ -113,6 +114,7 @@ export function unmountSite() {
   document.removeEventListener('click', onDocClick);
   offLang?.(); offLang = null;
   clearInterval(rotate); clearTimeout(hoverTimer); io?.disconnect(); io = null;
+  cinemaOff?.(); cinemaOff = null;
   document.body.classList.remove('st-on', 'st-menu-open');
   root.innerHTML = ''; root = null; openMenu = null;
 }
@@ -291,12 +293,13 @@ function renderRoute({ keepScroll = false } = {}) {
   const path = hashPath(location.hash) || '/';
   closeMenus(true); closeMobile();
   clearInterval(rotate); io?.disconnect();
+  cinemaOff?.(); cinemaOff = null;
   const page = resolve(path);
   const main = $('[data-st-main]', root);
   main.innerHTML = String(page.html);
   main.dataset.page = page.id || '';
   document.title = page.title ? `${page.title} — AF STUDIO` : `AF STUDIO — ${C().home.title.replace(/\.$/, '')}`;
-  setMeta(page.meta);
+  setMeta(page.meta, page);
   highlightNav(path);
   bindPage(main, page);
   if (!keepScroll) {
@@ -307,10 +310,29 @@ function renderRoute({ keepScroll = false } = {}) {
   if (page.auth) opts.onAuthView?.(page.auth); else opts.onLeaveAuth?.();
 }
 
-function setMeta(text = '') {
-  let m = document.querySelector('meta[name="description"]');
-  if (!m) { m = document.createElement('meta'); m.name = 'description'; document.head.appendChild(m); }
-  m.content = text || C().home.meta;
+/** 2C: description, Open Graph, Twitter, language and structured data of the current public page. */
+const SITE_URL = 'https://haniex.github.io/AF/';
+function setMeta(text = '', page = {}) {
+  const desc = text || C().home.meta;
+  const title = document.title;
+  const tag = (attr, key, value) => {
+    let m = document.head.querySelector(`meta[${attr}="${key}"]`);
+    if (!m) { m = document.createElement('meta'); m.setAttribute(attr, key); document.head.appendChild(m); }
+    m.setAttribute('content', value);
+  };
+  tag('name', 'description', desc);
+  tag('property', 'og:title', title); tag('property', 'og:description', desc);
+  tag('property', 'og:locale', getLang() === 'en' ? 'en_US' : 'ru_RU');
+  tag('name', 'twitter:title', title); tag('name', 'twitter:description', desc);
+  document.documentElement.lang = getLang();
+  let ld = document.getElementById('st-ld');
+  if (page.id === 'home') {
+    if (!ld) { ld = document.createElement('script'); ld.type = 'application/ld+json'; ld.id = 'st-ld'; document.head.appendChild(ld); }
+    // facts only: a free web application; no ratings, prices or organisation details are claimed
+    ld.textContent = JSON.stringify({ '@context': 'https://schema.org', '@type': 'WebApplication', name: 'AF STUDIO', url: SITE_URL,
+      applicationCategory: 'BusinessApplication', operatingSystem: 'Web', inLanguage: ['ru', 'en'], description: desc,
+      offers: { '@type': 'Offer', price: '0', priceCurrency: 'RUB', name: 'Free' } });
+  } else ld?.remove();
 }
 
 // =====================================================================
@@ -356,94 +378,61 @@ const faqList = (list) => html`<div class="st-faq">${list.map(([q, a]) => html`<
 // =====================================================================
 // pages
 // =====================================================================
-const HERO_TABS = ['workspace', 'ai', 'projects', 'lab'];
-const CAPS = [['ai', 'ai'], ['projects', 'projects'], ['documents', 'documents'], ['create', 'create'], ['lab', 'lab'], ['collab', 'collab']];
 const AUD = Object.keys(SOLUTIONS);
 
+// 2C: cinematic home — hero composition, product film, seven feature demos, audiences, pricing, FAQ, CTA
+const FEATS = [['space', 'overview'], ['ai', 'ai'], ['create', 'create'], ['projects', 'projects'], ['dev', 'dev'], ['lab', 'lab'], ['collab', 'collab']];
 function pageHome() {
-  const c = C(); const h = c.home; const u = c.ui;
-  const fKeys = Object.keys(h.formats);
+  const c = C(); const h = c.home; const u = c.ui; const k = c.cine;
   return { id: 'home', meta: h.meta, html: html`
-  <section class="st-hero pub-hero">
+  <section class="st-hero pub-hero cn-hero-sec">
     <div class="st-wrap st-hero__copy">
-      <p class="st-eyebrow" data-rv>${h.eyebrow}</p>
-      <h1 class="st-display" data-rv>${h.title} <span>${h.titleAccent}</span></h1>
-      <p class="st-lead st-lead--xl" data-rv>${h.lead}</p>
+      <p class="st-eyebrow" data-rv>${k.heroEyebrow}</p>
+      <h1 class="st-display" data-rv>${k.heroTitle} <span>${k.heroAccent}</span></h1>
+      <p class="st-lead st-lead--xl" data-rv>${k.heroLead}</p>
       <div class="st-ctas st-ctas--center" data-rv>
-        <a class="st-btn st-btn--primary st-btn--lg" href="#${ctaPath()}">${ctaLabel(h.ctaPrimary)}${icon('arrowR')}</a>
-        <a class="st-btn st-btn--lg" href="#/product">${h.ctaSecondary}</a></div>
-      <p class="st-note" data-rv>${h.ctaNote}</p>
+        <a class="st-btn st-btn--primary st-btn--lg" href="#${ctaPath()}">${ctaLabel(k.start)}${icon('arrowR')}</a>
+        <a class="st-btn st-btn--lg" href="#/product" data-scroll-to="st-film">${k.explore}</a></div>
+      <p class="st-note" data-rv>${k.heroNote}</p>
     </div>
-    <div class="st-wrap st-wrap--wide st-hero__demo" data-rv>
-      <div class="st-tabs" role="tablist" aria-label="${u.demo}">${HERO_TABS.map((k, i) => html`<button type="button" role="tab" data-hero-tab="${k}" aria-selected="${i === 0}" class="${i === 0 ? 'is-on' : ''}">${h.tabs[k]}<i></i></button>`)}</div>
-      <div class="st-stage" data-hero-stage>${preview('workspace', u.demo)}</div>
-      <p class="st-demo-note">${u.demo}</p>
-    </div>
+    <div class="st-wrap st-wrap--wide cn-hero-wrap">${heroStage()}<p class="st-demo-note">${u.demo}</p></div>
   </section>
 
-  <section class="st-strip" aria-hidden="true"><div class="st-wrap"><ul>${h.strip.map((s) => html`<li>${s}</li>`)}</ul></div></section>
-
-  <section class="st-sec"><div class="st-wrap">
-    <header class="st-shead" data-rv><h2 class="st-h2">${h.capsTitle}</h2><p class="st-lead">${h.capsLead}</p></header>
-    <div class="st-caps">${CAPS.map(([k, pid], i) => { const [, p, ico] = menuItem('product', pid); return html`
-      <a class="st-cap" href="#${p}" data-rv style="--d:${i % 3}"><span class="st-cap__ico">${ic(ico)}</span><b>${h.caps[k][0]}</b><p>${h.caps[k][1]}</p><em>${u.learnMore} ${icon('arrowR')}</em></a>`; })}</div>
+  <section class="st-sec cn-film-sec" id="st-film"><div class="st-wrap st-wrap--wide">
+    <header class="st-shead" data-rv><p class="st-eyebrow">${k.film.eyebrow}</p><h2 class="st-h2">${k.film.title}</h2><p class="st-lead">${k.film.lead}</p></header>
+    <div data-rv>${filmBlock()}</div>
   </div></section>
 
-  <section class="st-sec st-sec--tint"><div class="st-wrap st-split">
-    <div class="st-split__copy" data-rv><p class="st-eyebrow">${h.aiEyebrow}</p><h2 class="st-h2">${h.aiTitle}</h2><p class="st-lead">${h.aiLead}</p>
-      <ul class="st-checks">${h.aiPoints.map(([tt, d]) => html`<li>${icon('check')}<span><b>${tt}</b>${d}</span></li>`)}</ul>
-      <a class="st-arrow" href="#/product/ai-workspace">${c.menu.product.ai[0]} ${icon('arrowR')}</a></div>
-    <div class="st-split__demo" data-rv>${preview('ai', u.demo)}</div>
-  </div></section>
-
-  <section class="st-sec"><div class="st-wrap">
-    <header class="st-shead" data-rv><p class="st-eyebrow">${h.createEyebrow}</p><h2 class="st-h2">${h.createTitle}</h2><p class="st-lead">${h.createLead}</p></header>
-    <div class="st-create" data-rv>
-      <div class="st-create__chips" role="tablist" aria-label="${h.createEyebrow}">${fKeys.map((k, i) => html`<button type="button" role="tab" data-format="${k}" aria-selected="${i === 0}" class="${i === 0 ? 'is-on' : ''}">${h.formats[k][0]}</button>`)}</div>
-      <div class="st-create__out" data-format-out aria-live="polite">${formatCard(fKeys[0])}</div>
-      <p class="st-note st-note--left">${h.createNote} <a class="st-arrow" href="#/product/creation-studio">${c.menu.product.create[0]} ${icon('arrowR')}</a></p>
+  ${FEATS.map(([key, pid], i) => { const [n, eb, tt, lead, pts] = k.feats[key]; const [st] = PRODUCT[pid]; return html`
+  <section class="st-sec cn-feat ${i % 2 ? 'st-sec--tint' : ''}" id="feature-${key}"><div class="st-wrap st-split ${i % 2 ? 'st-split--rev' : ''}">
+    <div class="st-split__copy" data-rv>
+      <p class="cn-feat__eb"><span class="cn-feat__n">${n}</span><span class="st-eyebrow">${eb}</span>${status(st)}</p>
+      <h2 class="st-h2">${tt}</h2><p class="st-lead">${lead}</p>
+      <ul class="st-checks st-checks--compact">${pts.map((p) => html`<li>${icon('check')}<span>${p}</span></li>`)}</ul>
+      <a class="st-arrow" href="#${productPath(pid)}">${c.menu.product[pid][0]} ${icon('arrowR')}</a>
     </div>
-  </div></section>
+    <div class="st-split__demo" data-rv>${demoBlock(key)}${['ai', 'create', 'lab'].includes(key) ? html`<p class="st-demo-note">${u.demo} · ${k.interactive}</p>` : html`<p class="st-demo-note">${u.demo}</p>`}</div>
+  </div></section>`; })}
 
-  <section class="st-sec st-sec--tint"><div class="st-wrap st-split st-split--rev">
-    <div class="st-split__copy" data-rv><p class="st-eyebrow">${h.projEyebrow}</p><h2 class="st-h2">${h.projTitle}</h2><p class="st-lead">${h.projLead}</p>
-      <ol class="st-stages">${h.stages.map((s, i) => html`<li style="--d:${i}"><i></i><span>${s}</span></li>`)}</ol>
-      <a class="st-arrow" href="#/product/projects">${c.menu.product.projects[0]} ${icon('arrowR')}</a></div>
-    <div class="st-split__demo" data-rv>${preview('projects', u.demo)}</div>
-  </div></section>
-
-  <section class="st-sec"><div class="st-wrap st-split">
-    <div class="st-split__copy" data-rv><p class="st-eyebrow">${h.collabEyebrow}</p><h2 class="st-h2">${h.collabTitle}</h2><p class="st-lead">${h.collabLead}</p>
-      <ul class="st-checks">${h.collabPoints.map(([tt, d]) => html`<li>${icon('check')}<span><b>${tt}</b>${d}</span></li>`)}</ul>
-      <p class="st-statusline">${status('soon')}<span>${h.collabNote}</span></p></div>
-    <div class="st-split__demo" data-rv>${preview('collab', u.demo)}</div>
-  </div></section>
-
-  <section class="st-sec st-sec--tint"><div class="st-wrap">
-    <header class="st-shead" data-rv><h2 class="st-h2">${h.audTitle}</h2><p class="st-lead">${h.audLead}</p></header>
+  <section class="st-sec"><div class="st-wrap">
+    <header class="st-shead" data-rv><p class="st-eyebrow">08</p><h2 class="st-h2">${h.audTitle}</h2><p class="st-lead">${h.audLead}</p></header>
     <div class="st-aud" data-rv>
-      <div class="st-aud__tabs" role="tablist" aria-label="${h.audTitle}">${AUD.map((k, i) => html`<button type="button" role="tab" data-aud="${k}" aria-selected="${i === 0}" class="${i === 0 ? 'is-on' : ''}">${ic(menuItem('solutions', k)[2])}<span>${c.menu.solutions[k][0]}</span></button>`)}</div>
+      <div class="st-aud__tabs" role="tablist" aria-label="${h.audTitle}">${AUD.map((a, i) => html`<button type="button" role="tab" data-aud="${a}" aria-selected="${i === 0}" class="${i === 0 ? 'is-on' : ''}">${ic(menuItem('solutions', a)[2])}<span>${c.menu.solutions[a][0]}</span></button>`)}</div>
       <div class="st-aud__panel" data-aud-out aria-live="polite">${audPanel(AUD[0])}</div>
     </div>
   </div></section>
 
-  <section class="st-sec"><div class="st-wrap st-sec-grid">
-    <header class="st-shead st-shead--left" data-rv><p class="st-eyebrow">${h.secEyebrow}</p><h2 class="st-h2">${h.secTitle}</h2><p class="st-lead">${h.secLead}</p>
-      <a class="st-arrow" href="#/company/security">${c.menu.company.security[0]} ${icon('arrowR')}</a></header>
-    <div class="st-secpts">${h.secPoints.map(([tt, d], i) => html`<div data-rv style="--d:${i}">${icon(['user', 'shield', 'lock', 'settings'][i])}<b>${tt}</b><p>${d}</p></div>`)}</div>
-  </div></section>
-
   <section class="st-sec st-sec--tint"><div class="st-wrap">
-    <header class="st-shead" data-rv><h2 class="st-h2">${h.priceTitle}</h2><p class="st-lead">${h.priceLead}</p></header>
-    <div class="st-ptease">${TIERS.map((k, i) => html`<a class="st-ptease__item ${k === 'free' ? 'is-live' : ''}" href="#/pricing/${k}" data-rv style="--d:${i}">
-      <b>${c.menu.pricing[k][0]}</b>${status(k === 'free' ? 'live' : 'soon')}<span>${k === 'free' ? c.pricing.priceFree : c.pricing.priceTbd}</span><small>${c.pricing.tiers[k][0]}</small></a>`)}</div>
+    <header class="st-shead" data-rv><p class="st-eyebrow">09</p><h2 class="st-h2">${h.priceTitle}</h2><p class="st-lead">${h.priceLead}</p></header>
+    <div class="st-ptease">${TIERS.map((t, i) => html`<a class="st-ptease__item ${t === 'free' ? 'is-live' : ''}" href="#/pricing/${t}" data-rv style="--d:${i}">
+      <b>${c.menu.pricing[t][0]}</b>${status(t === 'free' ? 'live' : 'soon')}<span>${t === 'free' ? c.pricing.priceFree : c.pricing.priceTbd}</span><small>${c.pricing.tiers[t][0]}</small></a>`)}</div>
+    <div class="st-secstrip" data-rv>${h.secPoints.map(([tt, d], i) => html`<div>${icon(['user', 'shield', 'lock', 'settings'][i])}<span><b>${tt}</b><small>${d}</small></span></div>`)}</div>
     <p class="st-center" data-rv><a class="st-arrow" href="#/pricing">${c.pricing.compareTitle} ${icon('arrowR')}</a></p>
   </div></section>
 
   <section class="st-sec"><div class="st-wrap st-wrap--narrow">
     <header class="st-shead" data-rv><h2 class="st-h2">${h.faqTitle}</h2></header>
     ${faqList(h.faq)}
-    <p class="st-center" data-rv><a class="st-arrow" href="#/resources/help">${c.menu.resources.help[0]} ${icon('arrowR')}</a></p>
   </div></section>
   ${ctaBand()}` };
 }
@@ -599,7 +588,13 @@ function pageNotFound() {
 // =====================================================================
 // behaviour of the rendered page
 // =====================================================================
-function bindPage(main) {
+function bindPage(main, page = {}) {
+  // «Изучить возможности»: smooth scroll inside the page (the hash belongs to the routers)
+  $$('[data-scroll-to]', main).forEach((a) => a.addEventListener('click', (e) => {
+    const target = document.getElementById(a.dataset.scrollTo); if (!target) return;
+    e.preventDefault(); target.scrollIntoView({ behavior: reducedMotion() ? 'auto' : 'smooth', block: 'start' });
+  }));
+  if (page.id === 'home') cinemaOff = mountCinema(main);
   // reveal on scroll
   const rv = $$('[data-rv]', main);
   $$('[data-tl]', main).forEach((e) => e.style.setProperty('--tl', e.dataset.tl));

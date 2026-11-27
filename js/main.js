@@ -132,7 +132,9 @@ function onHashChange() {
   initFx();
   initMobile();
   applyI18n(document);
+  // 2C: remember a workspace link opened right now; a mark left from an earlier visit is dropped
   if (location.hash.startsWith('#/') && !isSiteHash(location.hash)) sessionStorage.setItem('af.returnTo', location.hash);
+  else sessionStorage.removeItem('af.returnTo');
   $('#af-boot-text') && ($('#af-boot-text').textContent = t('boot.checking'));
   if (!isConfigured()) return showAccess({ initialMode: 'setup' });
 
@@ -140,7 +142,7 @@ function onHashChange() {
   try { res = await bootstrap(); }
   catch (e) { console.error(e); return showAccess({ message: { type: 'err', text: t('errors.network') } }); }
 
-  auth.on('signedout', () => { clearPreferences(); clearUsage(); showAccess(); });
+  auth.on('signedout', () => { clearPreferences(); clearUsage(); sessionStorage.removeItem('af.returnTo'); showAccess({ signedOut: true }); });
   window.addEventListener('hashchange', onHashChange);
   auth.on('recovery', () => showAccess({ initialMode: 'reset' }));
   auth.on('signedin', () => { if (!shell) showApp(); });

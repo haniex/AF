@@ -835,3 +835,47 @@ test('2B personal data: none in the public interface, metadata, config or the AI
   const cfg = readFileSync(join(ROOT, 'js/config.js'), 'utf8');
   assert.ok(/email: ''/.test(cfg) && /telegram: ''/.test(cfg) && /phone: ''/.test(cfg), 'no personal contacts in the config');
 });
+
+
+// =====================================================================
+// 2C cinematic introduction — first visit lands on the start page, demos are complete
+// =====================================================================
+test('2C first visit: the start page is the default, the sign-in page needs a reason', async () => {
+  const { authLanding } = await import('../js/site/paths.js');
+  assert.equal(authLanding({ path: '' }), 'keep', 'site root shows the start page');
+  assert.equal(authLanding({ path: '/signup', firstVisit: true }), 'home', 'first ever visit straight to sign-up → start page');
+  assert.equal(authLanding({ path: '/login', firstVisit: true }), 'home');
+  assert.equal(authLanding({ path: '/signup' }), 'keep', 'later visits: an explicit sign-up link works');
+  assert.equal(authLanding({ path: '/pricing' }), 'keep');
+  assert.equal(authLanding({ path: '/projects/x', deepLink: true }), 'auth', 'a protected workspace link asks to sign in');
+  assert.equal(authLanding({ path: '/overview', deepLink: true, signedOut: true }), 'home', 'after signing out → start page');
+  assert.equal(authLanding({ path: '', forced: true }), 'auth', 'email links / recovery / account switch');
+  assert.equal(authLanding({ path: '/signup', signedIn: true, firstVisit: true }), 'keep');
+  const main = readFileSync(join(ROOT, 'js/main.js'), 'utf8');
+  assert.ok(main.includes("else sessionStorage.removeItem('af.returnTo');"), 'a stale return mark from an earlier visit is dropped');
+  const acc = readFileSync(join(ROOT, 'js/auth/access.js'), 'utf8');
+  assert.ok(!acc.includes("sessionStorage.getItem('af.returnTo'))"), 'the return mark alone never forces the sign-in page');
+});
+
+test('2C cinema: hero windows, five film chapters, seven feature demos, reduced motion', async () => {
+  globalThis.window = { ...globalThis.window, matchMedia: () => ({ matches: false }) };
+  const Cn = await import('../js/site/cinema.js');
+  const { RU } = await import('../js/site/content-ru.js');
+  setLang('ru');
+  const hero = String(Cn.heroStage());
+  for (const w of ['cn-w-main', 'cn-w-ai', 'cn-w-doc', 'cn-w-site', 'cn-w-create', 'cn-w-proj']) assert.ok(hero.includes(w), w);
+  const film = String(Cn.filmBlock());
+  assert.equal((film.match(/data-chapter="/g) || []).length, RU.cine.film.chapters.length);
+  assert.deepEqual(Cn.DEMO_KINDS.sort(), ['ai', 'collab', 'create', 'dev', 'lab', 'projects', 'space']);
+  for (const k of Cn.DEMO_KINDS) assert.ok(RU.cine.feats[k], 'copy for ' + k);
+  const S = await import('../js/site/site.js');
+  const home = S.resolvePage('/').html;
+  assert.ok(home.includes('data-cn="hero"') && home.includes('data-cn="film"') && home.includes('data-scroll-to="st-film"'));
+  for (const k of Cn.DEMO_KINDS) assert.ok(home.includes(`data-cn="${k}"`), 'demo on the home page: ' + k);
+  assert.ok(home.indexOf('href="#/signup"') > -1 && home.indexOf('acc-card') === -1, 'the home page links to sign-up but never shows the form');
+  const css = readFileSync(join(ROOT, 'css/cinema.css'), 'utf8');
+  assert.ok(css.includes('@media (prefers-reduced-motion: reduce)') && css.includes('.is-run .cn-cube { animation-play-state: running; }'), 'motion is reduced and runs only when visible');
+  const cin = readFileSync(join(ROOT, 'js/site/cinema.js'), 'utf8');
+  assert.ok(cin.includes('IntersectionObserver') && cin.includes("document.addEventListener('visibilitychange'"), 'demos pause off-screen and in hidden tabs');
+  assert.ok(!/<video|\.mp4|\.webm/.test(cin), 'no fake video');
+});

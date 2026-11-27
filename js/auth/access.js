@@ -6,7 +6,7 @@ import { t, getLang } from '../core/i18n.js';
 import { html, raw, $, $$, icon, modal, setBusy, reducedMotion, sleep } from '../core/ui.js';
 import { CONFIG, isConfigured } from '../config.js';
 import { mountSite, unmountSite, C as siteCopy } from '../site/site.js';
-import { hashPath, isSitePath } from '../site/paths.js';
+import { hashPath, isSitePath, authLanding, AUTH_PATHS } from '../site/paths.js';
 import {
   signIn, signUp, resendConfirmation, requestPasswordReset, completePasswordReset, verifyRecoveryCode, signInWithGoogle, authErrorKey,
 } from '../core/auth.js';
@@ -16,7 +16,7 @@ let root = null; let mode = 'login'; let pendingEmail = '';
 let resendTimer = null; let onEnterCb = () => {}; let flash = null;
 let googleOn = CONFIG.FEATURES.googleOAuth === true;
 let googleChecked = false;
-const AUTH_PATHS = ['/login', '/signup'];
+const SEEN_KEY = 'af.site.seen'; // 2C: the first ever visit always starts on the start page
 
 /** Ask Supabase Auth which providers are enabled (public endpoint, anon key). */
 async function detectGoogle() {
@@ -37,7 +37,7 @@ async function detectGoogle() {
  * Show the public website. Signed-out visitors who came for the platform (a protected link,
  * an email link, a recovery or a message) land on /login; everybody else sees the page they opened.
  */
-export function mountAccess(el, { initialMode = 'login', message = null, onEnter, signedIn = false } = {}) {
+export function mountAccess(el, { initialMode = 'login', message = null, onEnter, signedIn = false, signedOut = false } = {}) {
   if (root) unmountAccess();
   root = el; onEnterCb = onEnter || onEnterCb;
   mode = !isConfigured() ? 'setup' : initialMode;
@@ -45,10 +45,18 @@ export function mountAccess(el, { initialMode = 'login', message = null, onEnter
   // 3.0: "Switch / add account" from the account menu → friendly hint + prefilled email
   const sw = sessionStorage.getItem('af.switch');
   if (sw) { sessionStorage.removeItem('af.switch'); if (!flash && mode === 'login') flash = { type: 'info', text: t('acct.switchFlash') }; }
-  const needAuth = !signedIn && (mode !== 'login' || !!flash || !!sw || !!sessionStorage.getItem('af.returnTo'));
+  // 2C: the start page is the default. The sign-in page opens by itself only for a reason
+  // (email link, recovery, account switch, a protected workspace link opened right now).
   const p = hashPath(location.hash);
-  if (needAuth && !AUTH_PATHS.includes(p)) history.replaceState(null, '', mode === 'register' ? '#/signup' : '#/login');
-  else if (p !== '' && !isSitePath(p)) history.replaceState(null, '', '#/'); // e.g. right after signing out on a workspace page
+  let firstVisit = false;
+  try { firstVisit = !localStorage.getItem(SEEN_KEY); localStorage.setItem(SEEN_KEY, '1'); } catch (_) { /* private mode */ }
+  const landing = authLanding({
+    path: p, signedIn, signedOut, firstVisit,
+    forced: mode !== 'login' || !!flash || !!sw,
+    deepLink: p !== '' && !isSitePath(p),
+  });
+  if (landing === 'auth' && !AUTH_PATHS.includes(p)) history.replaceState(null, '', mode === 'register' ? '#/signup' : '#/login');
+  else if (landing === 'home') history.replaceState(null, '', '#/');
   document.body.classList.add('af-access-on');
   root.innerHTML = '<div class="acc" data-mode="login"></div>';
   mountSite(root.firstElementChild, { signedIn, onAuthView, onLeaveAuth });
