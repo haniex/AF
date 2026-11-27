@@ -1,0 +1,152 @@
+# =====================================================================
+
+# AF STUDIO — publish the Vite build (dist) to GitHub Pages. Phase 1B.
+
+#
+
+# NOT ACTIVE until the owner switches it on. Three safety locks:
+
+#   1. Manual start only (Actions → "Deploy to GitHub Pages (Vite)" → Run workflow), no push trigger.
+
+#   2. Only from the main branch and only when the input `confirm` is exactly DEPLOY.
+
+#   3. The deploy step works only after Settings → Pages → Source = "GitHub Actions".
+
+#      While the source is "Deploy from branch", the site keeps being served from main as before.
+
+# The build job repeats every check of CI; deploy runs only if all of them are green.
+
+# Rollback: docs/PHASE-1B-ROLLBACK.md (Settings → Pages → Source → Deploy from branch).
+
+# =====================================================================
+
+name: Deploy to GitHub Pages (Vite)
+
+
+
+on:
+
+  workflow_dispatch:
+
+    inputs:
+
+      confirm:
+
+        description: 'Type DEPLOY to publish dist to https://haniex.github.io/AF/'
+
+        required: true
+
+        default: ''
+
+
+
+permissions:
+
+  contents: read
+
+
+
+concurrency:
+
+  group: pages
+
+  cancel-in-progress: false
+
+
+
+jobs:
+
+  build:
+
+    name: Build & verify dist
+
+    if: github.ref == 'refs/heads/main' && inputs.confirm == 'DEPLOY'
+
+    runs-on: ubuntu-latest
+
+    timeout-minutes: 15
+
+    steps:
+
+      - uses: actions/checkout@v4
+
+
+
+      - uses: actions/setup-node@v4
+
+        with:
+
+          node-version: '22'
+
+
+
+      - name: Lockfile is committed
+
+        run: test -f package-lock.json || { echo "::error::package-lock.json is missing"; exit 1; }
+
+
+
+      - run: npm ci --no-audit --no-fund
+
+      - name: Unit tests
+
+        run: npm test
+
+      - name: Static checks (syntax, imports, secrets, security)
+
+        run: npm run check
+
+      - name: Edge dashboard copies are up to date
+
+        run: npm run check:edge
+
+      - name: Vite build (base /AF/)
+
+        run: npm run build
+
+      - name: Verify dist
+
+        run: npm run verify:dist
+
+
+
+      - uses: actions/configure-pages@v5
+
+
+
+      - uses: actions/upload-pages-artifact@v3
+
+        with:
+
+          path: dist
+
+
+
+  deploy:
+
+    name: Deploy to GitHub Pages
+
+    needs: build
+
+    runs-on: ubuntu-latest
+
+    timeout-minutes: 10
+
+    permissions:
+
+      pages: write
+
+      id-token: write
+
+    environment:
+
+      name: github-pages
+
+      url: ${{ steps.deployment.outputs.page_url }}
+
+    steps:
+
+      - id: deployment
+
+        uses: actions/deploy-pages@v4
+
