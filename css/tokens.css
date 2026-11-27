@@ -1,0 +1,109 @@
+/* =====================================================================
+   AF STUDIO 3.3 — design tokens
+   One source of truth for colour, type, spacing, radius and motion.
+   Light is the main theme; dark is an equal, calm alternative.
+   Type scale: 12 · 14 · 16 · 20 · 24 · 36 · 64
+   Radius:     4 · 6 · 8 · 12 (sheets/dialogs) · full (avatars, dots)
+   The public page (signed-out visitors) is always light, like its dialogs.
+   Spacing:    4 · 8 · 12 · 16 · 24 · 32 · 48 · 64
+   ===================================================================== */
+:root, .theme-light, body.af-access-on :is(.af-modal, .af-toasts) {
+  color-scheme: light;
+  --bg: #FFFFFF;
+  --bg-2: #FAFAF9;
+  --bg-3: #F3F3F1;
+  --text: #171717;
+  --text-2: #737370;
+  --text-3: #A0A09B;
+  --line: #E8E8E6;
+  --line-2: #DDDDDA;
+  --hover: rgba(23, 23, 21, 0.04);
+  --active: rgba(23, 23, 21, 0.07);
+  --accent: #9B795A;
+  --accent-ink: #FFFFFF;
+  --accent-soft: rgba(155, 121, 90, 0.12);
+  --primary: #171717;
+  --primary-ink: #FFFFFF;
+  --ok: #2F7A4C;
+  --warn: #946414;
+  --err: #B3432F;
+  --info: #2D5C99;
+  --overlay: rgba(15, 15, 14, 0.36);
+  --shadow-pop: 0 1px 2px rgba(15, 15, 14, 0.06), 0 8px 24px rgba(15, 15, 14, 0.08);
+
+  /* status tags (subtle tints, functional colour coding) */
+  --st-new: #2D5C99;        --st-new-bg: #EAF0F8;
+  --st-awaiting: #946414;   --st-awaiting-bg: #F8F1E3;
+  --st-brief: #6A4C93;      --st-brief-bg: #F1ECF7;
+  --st-concept: #8A5A3B;    --st-concept-bg: #F5EEE8;
+  --st-production: #A0581E; --st-production-bg: #FBEEE3;
+  --st-review: #2D6E80;     --st-review-bg: #E6F2F4;
+  --st-revisions: #B3432F;  --st-revisions-bg: #F9ECE9;
+  --st-done: #2F7A4C;       --st-done-bg: #E8F3EC;
+
+  --font: 'Inter', system-ui, -apple-system, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif;
+  --mono: ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace;
+  --fs-12: 12px; --fs-14: 14px; --fs-16: 16px; --fs-20: 20px; --fs-24: 24px; --fs-36: 36px; --fs-64: 64px;
+
+  --r-4: 4px; --r-6: 6px; --r-8: 8px; --r-12: 12px; --r-full: 999px;
+  --s-4: 4px; --s-8: 8px; --s-12: 12px; --s-16: 16px; --s-24: 24px; --s-32: 32px; --s-48: 48px; --s-64: 64px;
+
+  --control-h: 32px;
+  --row-pad: 10px;
+  --page-pad: 48px;
+  --side-w: 248px;
+  --side-w-compact: 56px;
+  --top-h: 48px;
+  --tab-h: 60px;
+  --page-max: 1120px;
+
+  --ease: cubic-bezier(0.2, 0, 0, 1);
+  --dur: 140ms;
+}
+
+body.dark, .theme-dark {
+  color-scheme: dark;
+  --bg: #191919;
+  --bg-2: #1F1F1E;
+  --bg-3: #2A2A28;
+  --text: #E8E7E4;
+  --text-2: #A3A29D;
+  --text-3: #6E6D69;
+  --line: #2E2E2C;
+  --line-2: #3A3A37;
+  --hover: rgba(255, 255, 255, 0.05);
+  --active: rgba(255, 255, 255, 0.08);
+  --accent: #C3A07F;
+  --accent-ink: #191919;
+  --accent-soft: rgba(195, 160, 127, 0.14);
+  --primary: #E8E7E4;
+  --primary-ink: #191919;
+  --ok: #6FB98C;
+  --warn: #D3A75A;
+  --err: #E0826F;
+  --info: #7FA6DB;
+  --overlay: rgba(0, 0, 0, 0.55);
+  --shadow-pop: 0 1px 2px rgba(0, 0, 0, 0.4), 0 10px 28px rgba(0, 0, 0, 0.45);
+
+  --st-new: #8DB0E3;        --st-new-bg: rgba(141, 176, 227, 0.12);
+  --st-awaiting: #D9B26A;   --st-awaiting-bg: rgba(217, 178, 106, 0.12);
+  --st-brief: #B9A0DD;      --st-brief-bg: rgba(185, 160, 221, 0.12);
+  --st-concept: #C9A184;    --st-concept-bg: rgba(201, 161, 132, 0.12);
+  --st-production: #E0A06B; --st-production-bg: rgba(224, 160, 107, 0.12);
+  --st-review: #7FC0CF;     --st-review-bg: rgba(127, 192, 207, 0.12);
+  --st-revisions: #E0826F;  --st-revisions-bg: rgba(224, 130, 111, 0.12);
+  --st-done: #6FB98C;       --st-done-bg: rgba(111, 185, 140, 0.12);
+}
+
+/* ---------------------------------------------------------------- account preferences (Settings → Appearance) */
+html[data-af-accent="champagne"] { --accent: #A88C64; --accent-soft: rgba(168, 140, 100, 0.12); }
+html[data-af-accent="bronze"]    { --accent: #8A5A3B; --accent-soft: rgba(138, 90, 59, 0.12); }
+html[data-af-accent="platinum"]  { --accent: #5F6368; --accent-soft: rgba(95, 99, 104, 0.12); }
+html[data-af-accent="champagne"] body.dark { --accent: #CDB48D; }
+html[data-af-accent="bronze"] body.dark    { --accent: #C99068; }
+html[data-af-accent="platinum"] body.dark  { --accent: #B4B8BE; }
+
+html[data-af-contrast="high"] body { --text-2: #4F4F4B; --text-3: #6F6F6A; --line: #CFCFCB; --line-2: #BDBDB8; }
+html[data-af-contrast="high"] body.dark { --text-2: #CFCEC9; --text-3: #A3A29D; --line: #4A4A47; --line-2: #5A5A56; }
+
+html[data-af-density="compact"] { --row-pad: 6px; --page-pad: 32px; --control-h: 28px; }
