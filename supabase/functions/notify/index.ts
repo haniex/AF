@@ -6,6 +6,12 @@
 // Secrets: WEBHOOK_SECRET (optional, legacy), TELEGRAM_BOT_TOKEN + TELEGRAM_CHAT_ID (Telegram),
 //          RESEND_API_KEY + MAIL_FROM (email), SITE_URL (links). Missing ones are skipped.
 import { adminClient } from '../_shared/util.ts';
+import { envInt, telegramMode, type TgMode } from '../_shared/limits.ts';
+
+// Phase 1A — Telegram flood guard (env override TELEGRAM_BURST, 3…100). Proposed default; owner to confirm.
+const TG_WINDOW_MS = 10 * 60 * 1000;
+const TG_BURST = envInt('TELEGRAM_BURST', 12, 3, 100);
+
 
 const TITLE: Record<string, { ru: string; en: string; icon: string }> = {
   project_created: { ru: 'Новая заявка', en: 'New project request', icon: '🆕' },
@@ -95,7 +101,21 @@ Deno.serve(async (req) => {
     const tgToken = (Deno.env.get('TELEGRAM_BOT_TOKEN') ?? '').trim(); const tgChat = (Deno.env.get('TELEGRAM_CHAT_ID') ?? '').trim();
     if (!tgToken || !tgChat) out.telegram = { skipped: 'secrets TELEGRAM_BOT_TOKEN / TELEGRAM_CHAT_ID not set' };
     else if (!role) out.telegram = { skipped: 'recipient is not an admin (Telegram goes only to admins)' };
+    // Phase 1A: flood guard. More than TELEGRAM_BURST events for one admin in 10 minutes → one «paused» line,
+    // then silence until the window frees up. Every event still stays in AF Admin → notifications.
+    let tgMode: TgMode = 'send';
     if (role && tgToken && tgChat) {
+      const { count, error: cErr } = await db.from('notifications').select('id', { count: 'exact', head: true })
+        .eq('user_id', n.user_id).gte('created_at', new Date(Date.now() - TG_WINDOW_MS).toISOString());
+      if (!cErr) tgMode = telegramMode(count ?? 0, TG_BURST);
+      if (tgMode === 'throttled') out.telegram = { skipped: 'throttled', window_minutes: TG_WINDOW_MS / 60000, burst: TG_BURST };
+      if (tgMode === 'pause_notice') {
+        const r = await fetch(`https://api.telegram.org/bot${tgToken}/sendMessage`, { method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ chat_id: tgChat, text: `⏸ AF STUDIO: больше ${TG_BURST} событий за ${TG_WINDOW_MS / 60000} минут. Telegram на паузе, всё сохранено в AF Admin → Уведомления.`, disable_web_page_preview: true }) });
+        out.telegram = { paused: true, ok: r.ok };
+      }
+    }
+    if (role && tgToken && tgChat && tgMode === 'send') {
       const lines: string[] = [];
       const ttl = TITLE[n.type] ?? { ru: 'Уведомление', icon: '🔔' };
       lines.push(`${ttl.icon} <b>AF STUDIO · ${esc(ttl.ru)}</b>`);

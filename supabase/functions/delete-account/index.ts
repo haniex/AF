@@ -1,7 +1,7 @@
 // Permanently deletes the caller's account and all related data.
 // Requires: current password (email users) + typed confirmation word.
 import { createClient } from 'jsr:@supabase/supabase-js@2';
-import { adminClient, json, preflight, readJson, requireUser } from '../_shared/util.ts';
+import { adminClient, json, preflight, publicKey, readJson, requireUser } from '../_shared/util.ts';
 
 async function removeFolder(db: ReturnType<typeof adminClient>, bucket: string, prefix: string, depth = 0): Promise<void> {
   if (depth > 4) return;
@@ -26,7 +26,7 @@ Deno.serve(async (req) => {
   const user = auth.user;
   const providers: string[] = (user.app_metadata?.providers as string[]) ?? [user.app_metadata?.provider as string];
   if (providers.includes('email')) {
-    const anon = createClient(Deno.env.get('SUPABASE_URL')!, Deno.env.get('SUPABASE_ANON_KEY')!, {
+    const anon = createClient(Deno.env.get('SUPABASE_URL')!, publicKey(), {
       auth: { persistSession: false, autoRefreshToken: false },
     });
     const { error } = await anon.auth.signInWithPassword({ email: user.email!, password: String(body.password ?? '') });

@@ -28,6 +28,21 @@ export function preflight(req: Request): Response | null {
   return null;
 }
 
+/** Public (anon / publishable) key of the project — never a secret. */
+export const publicKey = (): string =>
+  (Deno.env.get('AF_PUBLIC_KEY') || Deno.env.get('SUPABASE_ANON_KEY') || Deno.env.get('SUPABASE_PUBLISHABLE_KEY'))!;
+
+/**
+ * Database client acting AS THE CALLING USER (their JWT): RLS policies and the server-side
+ * triggers (rate limits, authorship, notifications) apply exactly as for a request from the browser.
+ */
+export function userClient(token: string): SupabaseClient {
+  return createClient(Deno.env.get('SUPABASE_URL')!, publicKey(), {
+    global: { headers: { Authorization: `Bearer ${token}` } },
+    auth: { persistSession: false, autoRefreshToken: false },
+  });
+}
+
 export function adminClient(): SupabaseClient {
   return createClient(Deno.env.get('SUPABASE_URL')!, (Deno.env.get('AF_SERVICE_KEY') || Deno.env.get('SUPABASE_SERVICE_ROLE_KEY') || Deno.env.get('SUPABASE_SECRET_KEY'))!, {
     auth: { persistSession: false, autoRefreshToken: false },
@@ -39,7 +54,7 @@ export async function requireUser(req: Request): Promise<{ user: User; token: st
   const auth = req.headers.get('Authorization') ?? '';
   const token = auth.startsWith('Bearer ') ? auth.slice(7) : '';
   if (!token) return null;
-  const client = createClient(Deno.env.get('SUPABASE_URL')!, (Deno.env.get('AF_PUBLIC_KEY') || Deno.env.get('SUPABASE_ANON_KEY') || Deno.env.get('SUPABASE_PUBLISHABLE_KEY'))!, {
+  const client = createClient(Deno.env.get('SUPABASE_URL')!, publicKey(), {
     auth: { persistSession: false, autoRefreshToken: false },
   });
   const { data, error } = await client.auth.getUser(token);

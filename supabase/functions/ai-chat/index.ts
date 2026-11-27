@@ -9,7 +9,12 @@
 //
 // 3.0 quota logic is kept: action 'usage', atomic per-minute limiter (ai_rate_consume) for EVERY mode,
 // daily reservation (ai_consume) and refund (ai_refund) only after a confirmed provider failure.
-import { adminClient, json, preflight, readJson, requireUser } from '../_shared/util.ts';
+import { adminClient, json, preflight, readJson, requireUser, userClient } from '../_shared/util.ts';
+import { envInt, handoffVerdict } from '../_shared/limits.ts';
+
+// Phase 1A — handoff limits (env overrides: HANDOFF_PER_HOUR, HANDOFF_PER_DAY). Proposed defaults, owner to confirm.
+const HANDOFF_LIMITS = { perHour: envInt('HANDOFF_PER_HOUR', 3, 1, 50), perDay: envInt('HANDOFF_PER_DAY', 10, 1, 200) };
+const isRateLimited = (e: { message?: string; code?: string } | null) => !!e && (/rate_limited/.test(e.message ?? '') || e.code === 'P0001');
 
 type Mode = 'chat' | 'create' | 'brief' | 'estimate' | 'builder_hint' | 'moodboard';
 type Scope = 'general' | 'af_studio';
@@ -22,6 +27,7 @@ interface Body {
   scope?: Scope;
   output_type?: OutputType;
   regenerate?: boolean;
+  request_id?: string;
   web?: boolean;
   lang?: 'ru' | 'en';
   context?: Record<string, unknown>;
@@ -328,22 +334,53 @@ async function handle(req: Request): Promise<Response> {
   if (body.action === 'usage') return json(req, await usageSnapshot(db, uid, s));
   if (!s.enabled) return json(req, { error: 'ai_disabled', quota: await usageSnapshot(db, uid, s) }, 503);
 
-  // ---------------------------------------------------------------- handoff (unchanged)
+  // ---------------------------------------------------------------- handoff (Phase 1A: server-side limits)
+  // The thread and the first message are created WITH THE USER'S JWT, so the existing DB triggers
+  // (threads ≤ 10/h, messages ≤ 20/5 min, authorship, owner notification) apply exactly as for the browser.
+  // On top of that: one handoff per conversation per 24 h (repeat → the same thread is returned)
+  // and HANDOFF_PER_HOUR / HANDOFF_PER_DAY per user. Counted from existing rows — no new table.
   if (body.action === 'handoff') {
     if (!body.conversation_id || !UUID.test(body.conversation_id)) return json(req, { error: 'bad_request' }, 400);
     const { data: conv } = await db.from('ai_conversations').select('id,user_id,title').eq('id', body.conversation_id).maybeSingle();
     if (!conv || conv.user_id !== uid) return json(req, { error: 'not_found' }, 404);
+
+    const now = Date.now();
+    const { data: prev, error: pErr } = await db.from('messages').select('thread_id,created_at,meta')
+      .eq('sender_id', uid).contains('meta', { source: 'ai_handoff' })
+      .gte('created_at', new Date(now - 24 * 3600e3).toISOString()).order('created_at', { ascending: true }).limit(200);
+    if (pErr) { console.error('handoff_lookup_failed', pErr.message); return json(req, { error: 'server_error' }, 500); }
+    const earlier = (prev ?? []).find((m) => (m.meta as { conversation_id?: string })?.conversation_id === conv.id);
+    if (earlier) return json(req, { thread_id: earlier.thread_id, duplicate: true });
+    const v = handoffVerdict((prev ?? []).map((m) => m.created_at as string), now, HANDOFF_LIMITS);
+    if (!v.allowed) return json(req, { error: 'handoff_limited', window: v.window, limit: v.limit, retry_after: v.retry_after }, 429);
+
     const { data: msgs } = await db.from('ai_messages').select('role,content,created_at')
       .eq('conversation_id', conv.id).order('id', { ascending: true }).limit(40);
     const transcript = (msgs ?? []).map((m) => `${m.role === 'user' ? '👤' : '🤖 AF AI'}: ${m.content}`).join('\n\n');
-    const { data: thread, error: tErr } = await db.from('threads').insert({
+    const asUser = userClient(auth.token);
+    const { data: thread, error: tErr } = await asUser.from('threads').insert({
       client_id: uid, subject: (lang === 'en' ? 'AF AI handoff: ' : 'Передача из AF AI: ') + conv.title.slice(0, 120),
     }).select('id').single();
-    if (tErr || !thread) return json(req, { error: 'server_error' }, 500);
+    if (tErr || !thread) {
+      if (isRateLimited(tErr)) return json(req, { error: 'handoff_limited', window: 'threads', retry_after: 3600 }, 429);
+      console.error('handoff_thread_failed', tErr?.code, tErr?.message); return json(req, { error: 'server_error' }, 500);
+    }
     const note = (lang === 'en'
       ? 'The client asked to continue with a human. AF AI conversation transcript:\n\n'
       : 'Клиент попросил подключить администратора. Расшифровка диалога с AF AI:\n\n') + transcript;
-    await db.from('messages').insert({ thread_id: thread.id, sender_id: uid, from_admin: false, body: note.slice(0, 5000), meta: { source: 'ai_handoff', conversation_id: conv.id } });
+    const { error: mErr } = await asUser.from('messages').insert({ thread_id: thread.id, sender_id: uid, body: note.slice(0, 5000), meta: { source: 'ai_handoff', conversation_id: conv.id } });
+    if (mErr) {
+      await db.from('threads').delete().eq('id', thread.id); // no empty thread is left behind
+      if (isRateLimited(mErr)) return json(req, { error: 'handoff_limited', window: 'messages', retry_after: 300 }, 429);
+      console.error('handoff_message_failed', mErr.code, mErr.message); return json(req, { error: 'server_error' }, 500);
+    }
+    // two parallel handoffs of the same chat: keep the earliest thread, drop ours
+    const { data: same } = await db.from('messages').select('thread_id,created_at').eq('sender_id', uid)
+      .contains('meta', { source: 'ai_handoff', conversation_id: conv.id }).order('created_at', { ascending: true }).limit(2);
+    if (same && same.length > 1 && same[0].thread_id !== thread.id) {
+      await db.from('threads').delete().eq('id', thread.id);
+      return json(req, { thread_id: same[0].thread_id, duplicate: true });
+    }
     return json(req, { thread_id: thread.id });
   }
 
@@ -420,7 +457,16 @@ async function handle(req: Request): Promise<Response> {
 
   // ---------------------------------------------------------------- quotas (every mode, server-side only)
   let minute: Minute | null = null;
-  const rate = await db.rpc('ai_rate_consume', { p_user: uid, p_limit: s.per_minute_limit, p_request: crypto.randomUUID() });
+  // Phase 1A: the browser sends one request_id per user action and reuses it when it retries after a network
+  // error. The id is recorded by ai_rate_consume; a second request with the same id is not answered (and not
+  // charged) again — the client reloads the conversation instead. No new table: ai_request_events.request_id.
+  const requestId = typeof body.request_id === 'string' && UUID.test(body.request_id) ? body.request_id : crypto.randomUUID();
+  if (body.request_id === requestId) {
+    // checked BEFORE anything is charged: a retry of a request that already reached the server is not answered twice
+    const { count, error: dErr } = await db.from('ai_request_events').select('id', { count: 'exact', head: true }).eq('user_id', uid).eq('request_id', requestId);
+    if (!dErr && (count ?? 0) > 0) return json(req, { error: 'duplicate_request', conversation_id: body.conversation_id ?? null, quota: await usageSnapshot(db, uid, s) }, 409);
+  }
+  const rate = await db.rpc('ai_rate_consume', { p_user: uid, p_limit: s.per_minute_limit, p_request: requestId });
   if (rate.error) {
     if (!MISSING_FN(rate.error)) { console.error('ai_rate_consume_failed', rate.error.message); return json(req, { error: 'server_config', detail: rate.error.message?.slice(0, 200) }, 500); }
     minute = await legacyMinute(db, uid, s.per_minute_limit);
@@ -429,10 +475,14 @@ async function handle(req: Request): Promise<Response> {
     minute = rate.data as Minute;
     if (!minute.allowed) return json(req, { error: 'rate_limited', retry_after: minute.retry_after, quota: await usageSnapshot(db, uid, s, minute) }, 429);
   }
+  // A request that ends without an answer must stay retryable with the same request_id. The event itself is
+  // KEPT (it still counts towards the per-minute limit, so failing requests cannot be used to bypass it) —
+  // only its request_id is cleared.
+  const forgetRequest = () => db.from('ai_request_events').update({ request_id: null }).eq('user_id', uid).eq('request_id', requestId);
   const day = todayUtc();
   const { data: used, error: qErr } = await db.rpc('ai_consume', { p_user: uid, p_daily_limit: s.daily_limit });
-  if (qErr) { console.error('ai_consume_failed', qErr.message); return json(req, { error: 'server_config', detail: qErr.message?.slice(0, 200) }, 500); }
-  if (used === null) return json(req, { error: 'daily_limit', limit: s.daily_limit, reset_at: nextUtcMidnight(), quota: await usageSnapshot(db, uid, s, minute) }, 429);
+  if (qErr) { console.error('ai_consume_failed', qErr.message); await forgetRequest(); return json(req, { error: 'server_config', detail: qErr.message?.slice(0, 200) }, 500); }
+  if (used === null) { await forgetRequest(); return json(req, { error: 'daily_limit', limit: s.daily_limit, reset_at: nextUtcMidnight(), quota: await usageSnapshot(db, uid, s, minute) }, 429); }
 
   // ---------------------------------------------------------------- context (AF knowledge only when needed)
   let kb = '';
@@ -534,21 +584,26 @@ async function handle(req: Request): Promise<Response> {
   }
   if (failure) {
     await refund(db, uid, day); // confirmed generation failure → reserved daily request returned
+    await forgetRequest();      // …and the same request_id may be retried
     return json(req, { error: failure.code, refunded: true, detail: providerDetail, quota: await usageSnapshot(db, uid, s, minute) }, failure.status);
   }
   if (!reply) reply = lang === 'en' ? 'I could not form an answer. Please rephrase the request.' : 'Не удалось сформировать ответ. Переформулируйте запрос.';
 
-  // ---------------------------------------------------------------- persist
+  // ---------------------------------------------------------------- persist (Phase 1A: never claim a save that did not happen)
+  // saved: true — stored · false — answer generated but NOT stored (save_error says why) · null — not meant to be stored
+  let saved: boolean | null = ephemeral ? null : false;
+  let saveError: string | null = null;
+  let replaced = false;
   if (!ephemeral) {
+    let createdNow = false;
     if (!conversationId) {
       const title = message.replace(/\s+/g, ' ').slice(0, 60);
       let ins = await db.from('ai_conversations').insert({ user_id: uid, title, mode, scope: requested }).select('id').single();
       if (ins.error && MISSING_COL(ins.error)) ins = await db.from('ai_conversations').insert({ user_id: uid, title, mode }).select('id').single();
-      if (ins.error || !ins.data) console.error('conv_insert_failed', ins.error?.message);
-      else conversationId = ins.data.id;
+      if (ins.error || !ins.data) { console.error('conv_insert_failed', ins.error?.code, ins.error?.message); saveError = 'conversation_insert_failed'; }
+      else { conversationId = ins.data.id; createdNow = true; }
     }
     if (conversationId) {
-      if (replaceIds.length) await db.from('ai_messages').delete().in('id', replaceIds).eq('conversation_id', conversationId);
       const rows: Record<string, unknown>[] = [
         { conversation_id: conversationId, user_id: uid, role: 'user', content: message },
         { conversation_id: conversationId, user_id: uid, role: 'assistant', content: reply },
@@ -557,13 +612,24 @@ async function handle(req: Request): Promise<Response> {
       if (meta) rows[1].sources = meta;
       let { error: mErr } = await db.from('ai_messages').insert(rows);
       if (mErr && meta && MISSING_COL(mErr)) { delete rows[1].sources; ({ error: mErr } = await db.from('ai_messages').insert(rows)); } // migration 0004 not applied yet
-      if (mErr) console.error('messages_insert_failed', mErr.message);
-      await db.from('ai_conversations').update({ updated_at: new Date().toISOString() }).eq('id', conversationId);
+      if (mErr) {
+        console.error('messages_insert_failed', mErr.code, mErr.message);
+        saveError = 'messages_insert_failed';
+        if (createdNow) { await db.from('ai_conversations').delete().eq('id', conversationId); conversationId = null; } // no empty «ghost» chat
+      } else {
+        saved = true;
+        // regenerate: the previous pair is removed only AFTER the new pair is stored — a failed insert loses nothing
+        if (replaceIds.length) {
+          const { error: dErr } = await db.from('ai_messages').delete().in('id', replaceIds).eq('conversation_id', conversationId).eq('user_id', uid);
+          if (dErr) { console.error('regenerate_cleanup_failed', dErr.message); saveError = 'previous_answer_kept'; } else replaced = true;
+        }
+        await db.from('ai_conversations').update({ updated_at: new Date().toISOString() }).eq('id', conversationId);
+      }
     }
   }
 
   return json(req, {
-    conversation_id: conversationId, reply, ephemeral, scope, mode, output_type: outputType, truncated,
+    conversation_id: conversationId, reply, ephemeral, saved, save_error: saveError, replaced, scope, mode, output_type: outputType, truncated,
     web: { available: scope === 'general' && s.web_search !== false, used: webUsed, notice: webNotice, detail: webNotice ? providerDetail : '', sources: grounding.sources, queries: grounding.queries },
     usage: { today: used, limit: s.daily_limit },
     quota: { enabled: true, daily: dailyBlock(used as number, s.daily_limit), minute: minuteBlock(minute), server_time: new Date().toISOString() },
