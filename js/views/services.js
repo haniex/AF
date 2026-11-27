@@ -21,12 +21,8 @@ export async function render(el) {
     <section class="af-section" data-reviews hidden></section>
     <section class="af-section">
       <div class="af-section__head"><h3>${t('services.contactsTitle')}</h3><button type="button" class="af-btn af-btn--sm" data-write>${icon('messages')}<span>${t('services.writeUs')}</span></button></div>
-      <dl class="props">
-        <div><dt>Email</dt><dd><a href="mailto:${CONFIG.CONTACTS.email}">${CONFIG.CONTACTS.email}</a></dd></div>
-        <div><dt>Telegram</dt><dd><a href="https://t.me/${CONFIG.CONTACTS.telegram}" target="_blank" rel="noopener">@${CONFIG.CONTACTS.telegram}</a></dd></div>
-        <div><dt>${t('builder.contactPhone')}</dt><dd><a href="tel:${CONFIG.CONTACTS.phone.replace(/[^+\d]/g, '')}">${CONFIG.CONTACTS.phone}</a></dd></div>
-        <div><dt>${t('services.locationLabel')}</dt><dd>${t('services.location')}</dd></div>
-      </dl>
+      <p class="af-muted">${t('help.writeStudioSub')}</p>
+      ${CONFIG.CONTACTS.email ? html`<dl class="props"><div><dt>Email</dt><dd><a href="mailto:${CONFIG.CONTACTS.email}">${CONFIG.CONTACTS.email}</a></dd></div></dl>` : ''}
     </section></div>`);
   $('[data-write]', el).addEventListener('click', () => writeToStudio());
 

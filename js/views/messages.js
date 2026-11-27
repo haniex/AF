@@ -12,7 +12,7 @@ export async function render(el, { params }) {
   el.innerHTML = String(html`
     <header class="af-page-head"><div><h2>${t('messages.title')}</h2><p>${t('messages.sub')}</p></div>
       <div class="af-row">
-        <a class="af-btn af-btn--ghost af-btn--sm" href="https://t.me/${CONFIG.CONTACTS.telegram}" target="_blank" rel="noopener">Telegram @${CONFIG.CONTACTS.telegram}</a>
+        ${CONFIG.CONTACTS.telegram ? html`<a class="af-btn af-btn--ghost af-btn--sm" href="https://t.me/${CONFIG.CONTACTS.telegram}" target="_blank" rel="noopener">Telegram</a>` : ''}
         <button type="button" class="af-btn af-btn--primary" data-new>${icon('plus')}<span>${t('messages.newThread')}</span></button></div></header>
     ${auth.isAdmin ? html`<p class="af-note msg-admin-note">${icon('admin')}<span>${t('messages.adminNote')} <a class="af-link" href="admin.html#/messages">${t('ws.openAdminMessages')} →</a></span></p>` : ''}
     <div class="msg ${current ? 'has-thread' : ''}">

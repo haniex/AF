@@ -1,117 +1,21 @@
 /* =====================================================================
-   AF STUDIO 3.3 — public presentation page (signed-out visitors)
-   Apple-like: minimal top navigation, large type, one strong image,
-   real works, short texts. The sign-in form lives in a side sheet.
+   AF STUDIO 2B — sign-in / registration card (used on the /login and /signup website pages).
+   The website itself is styled in css/site.css.
    ===================================================================== */
 body.af-access-on { background: var(--bg); }
 .acc { min-height: 100dvh; background: var(--bg); color: var(--text); }
 
-/* ---------------------------------------------------------------- top navigation */
-.pub-top {
-  position: sticky; top: 0; z-index: 20; display: grid; grid-template-columns: 1fr auto 1fr; align-items: center; gap: var(--s-24);
-  height: 64px; padding: 0 max(var(--s-24), calc((100vw - 1440px) / 2 + var(--s-48)));
-  background: color-mix(in srgb, var(--bg) 94%, transparent); border-bottom: 1px solid var(--line);
-}
-@supports (backdrop-filter: blur(1px)) { .pub-top { background: color-mix(in srgb, var(--bg) 82%, transparent); backdrop-filter: saturate(180%) blur(16px); } }
-.pub-logo { display: inline-flex; align-items: baseline; gap: 6px; justify-self: start; }
-.pub-logo b { font-size: var(--fs-24); font-weight: 700; letter-spacing: -0.03em; }
-.pub-logo span { font-size: var(--fs-12); font-weight: 500; letter-spacing: 0.04em; color: var(--text-2); }
-.pub-nav { display: flex; gap: var(--s-32); }
-.pub-nav a { font-size: var(--fs-14); color: var(--text-2); transition: color var(--dur); }
-.pub-nav a:hover { color: var(--text); }
-.pub-top__right { display: flex; align-items: center; gap: var(--s-16); justify-self: end; }
-.pub-lang { display: flex; gap: 2px; }
-.pub-lang button { padding: 4px 6px; font-size: var(--fs-12); color: var(--text-3); border-radius: var(--r-4); }
-.pub-lang button.is-on { color: var(--text); font-weight: 500; }
-.pub-signin { font-size: var(--fs-14); font-weight: 500; color: var(--text); }
-.pub-signin:hover { text-decoration: underline; text-underline-offset: 4px; }
-
-/* ---------------------------------------------------------------- links & buttons */
-.pub-link { display: inline-flex; align-items: center; gap: 6px; padding-bottom: 4px; font-size: var(--fs-14); font-weight: 500; color: var(--text); border-bottom: 1px solid transparent; transition: border-color var(--dur); }
-.pub-link:hover, .pub-link--line { border-bottom-color: currentColor; }
-.pub-link--line:hover { border-bottom-color: var(--text-3); }
-.pub-btn { display: inline-flex; align-items: center; height: 40px; padding: 0 var(--s-24); border-radius: var(--r-6); background: var(--primary); color: var(--primary-ink); font-size: var(--fs-14); font-weight: 500; transition: opacity var(--dur); }
-.pub-btn:hover { opacity: 0.86; }
-
-/* ---------------------------------------------------------------- hero */
-.pub { padding: 0 max(var(--s-24), calc((100vw - 1440px) / 2 + var(--s-48))); }
-.pub-hero { display: grid; justify-items: center; text-align: center; padding: var(--s-64) 0 var(--s-48); }
-.pub-eyebrow { font-size: var(--fs-12); color: var(--text-2); }
-.pub-hero h1 { margin-top: var(--s-24); font-size: clamp(40px, 6.2vw, var(--fs-64)); font-weight: 600; line-height: 1.06; letter-spacing: -0.035em; }
-.pub-lead { margin-top: var(--s-24); font-size: clamp(var(--fs-16), 1.6vw, var(--fs-20)); color: var(--text-2); max-width: 640px; }
-.pub-cta { display: flex; flex-wrap: wrap; justify-content: center; gap: var(--s-48); margin-top: var(--s-32); }
-.pub-cta--left { justify-content: flex-start; gap: var(--s-24); align-items: center; }
-
-/* ---------------------------------------------------------------- featured work */
-.pub-feature { margin: 0 auto; max-width: 1440px; }
-.pub-feature__img { position: relative; aspect-ratio: 16 / 7; overflow: hidden; background: var(--bg-3); }
-.pub-feature__img img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; opacity: 0; transition: opacity 500ms var(--ease); }
-.pub-feature__img img.is-on { opacity: 1; }
-.pub-feature__bar { display: flex; justify-content: space-between; align-items: flex-end; gap: var(--s-16); padding: var(--s-16) 0; border-bottom: 1px solid var(--line); }
-.pub-feature__bar > div:first-child { display: grid; gap: 2px; min-width: 0; }
-.pub-feature__bar small { font-size: var(--fs-12); color: var(--text-2); }
-.pub-feature__bar b { font-size: var(--fs-16); font-weight: 500; }
-.pub-feature__nav { display: flex; align-items: center; gap: var(--s-8); font-size: var(--fs-12); color: var(--text-2); }
-.pub-feature__nav button { width: 36px; height: 36px; display: grid; place-items: center; border-radius: 50%; color: var(--text); transition: background var(--dur); }
-.pub-feature__nav button:hover { background: var(--bg-3); }
-
-/* ---------------------------------------------------------------- sections */
-.pub-sec { max-width: 1440px; margin: 0 auto; padding: 120px 0 0; scroll-margin-top: 64px; }
-.pub-sec__head { display: grid; gap: var(--s-12); margin-bottom: var(--s-48); max-width: 720px; }
-.pub-sec__head h2 { font-size: clamp(32px, 4vw, 48px); font-weight: 600; letter-spacing: -0.03em; line-height: 1.1; }
-.pub-sec__head p { font-size: var(--fs-16); color: var(--text-2); line-height: 1.6; }
-
-.pub-works { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--s-64) var(--s-32); }
-.pub-work { display: grid; gap: var(--s-12); text-align: left; }
-.pub-work.is-wide { grid-column: 1 / -1; }
-.pub-work__img { display: block; overflow: hidden; aspect-ratio: 4 / 3; background: var(--bg-3); }
-.pub-work.is-wide .pub-work__img { aspect-ratio: 16 / 7; }
-.pub-work__img img { width: 100%; height: 100%; object-fit: cover; transition: transform 600ms var(--ease); }
-.pub-work:hover .pub-work__img img { transform: scale(1.015); }
-.pub-work__cap { display: grid; gap: 2px; }
-.pub-work__cap b { font-size: var(--fs-16); font-weight: 500; }
-.pub-work__cap small { font-size: var(--fs-14); color: var(--text-2); }
-
-.pub-services { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0 var(--s-48); border-top: 1px solid var(--line); }
-.pub-services li { padding: var(--s-32) 0; border-bottom: 1px solid var(--line); }
-.pub-services h3 { font-size: var(--fs-20); font-weight: 600; letter-spacing: -0.01em; }
-.pub-services p { margin-top: var(--s-8); color: var(--text-2); font-size: var(--fs-16); line-height: 1.6; max-width: 520px; }
-
-.pub-about__body { display: grid; gap: var(--s-24); max-width: 820px; }
-.pub-about__lead { font-size: clamp(var(--fs-20), 2.4vw, 28px); line-height: 1.4; letter-spacing: -0.015em; }
-.pub-about__body p:not(.pub-about__lead) { font-size: var(--fs-16); line-height: 1.7; color: var(--text-2); }
-.pub-tools span { color: var(--text); font-weight: 500; }
-
-.pub-contact { padding-bottom: 120px; }
-.pub-contact__links { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); border-top: 1px solid var(--line); margin-bottom: var(--s-48); }
-.pub-contact__links a { display: grid; gap: 4px; padding: var(--s-24) var(--s-24) var(--s-24) 0; border-bottom: 1px solid var(--line); }
-.pub-contact__links small { font-size: var(--fs-12); color: var(--text-2); }
-.pub-contact__links b { font-size: var(--fs-20); font-weight: 500; overflow-wrap: anywhere; }
-.pub-contact__links a:hover b { text-decoration: underline; text-underline-offset: 4px; }
-
-.pub-foot { display: flex; flex-wrap: wrap; justify-content: space-between; gap: var(--s-12); padding: var(--s-24) max(var(--s-24), calc((100vw - 1440px) / 2 + var(--s-48))); border-top: 1px solid var(--line); font-size: var(--fs-12); color: var(--text-2); }
-.pub-foot .pub-link { font-size: var(--fs-12); font-weight: 400; color: var(--text-2); padding: 0; }
-
-/* lightbox (one work) */
-.pub-lightbox { display: grid; gap: var(--s-24); }
-.pub-lightbox__imgs { display: grid; gap: var(--s-8); }
-.pub-lightbox__imgs img { width: 100%; border-radius: var(--r-4); background: var(--bg-3); }
-.pub-lightbox__lead { font-size: var(--fs-16); color: var(--text-2); }
-
-/* ---------------------------------------------------------------- sign-in sheet */
-.acc-sheet { position: fixed; inset: 0; z-index: 10020; display: flex; justify-content: flex-end; }
-.acc-sheet__backdrop { position: absolute; inset: 0; background: var(--overlay); animation: accFade 160ms ease-out; }
 .acc-card {
-  position: relative; width: min(440px, 100%); height: 100%; overflow-y: auto; overscroll-behavior: contain;
-  display: flex; flex-direction: column; padding: var(--s-64) var(--s-48) var(--s-32); background: var(--bg); box-shadow: var(--shadow-pop);
-  animation: accSlide 220ms var(--ease);
+  position: relative; display: flex; flex-direction: column; width: 100%; padding: var(--s-48) var(--s-48) var(--s-32);
+  border-radius: var(--r-12); border: 1px solid var(--line); background: var(--surface); box-shadow: var(--shadow-pop);
+  animation: accIn 260ms var(--ease);
 }
-@keyframes accFade { from { opacity: 0; } }
-@keyframes accSlide { from { transform: translateX(24px); opacity: 0; } }
-.acc-sheet__x { position: absolute; top: var(--s-16); right: var(--s-16); }
+@keyframes accIn { from { transform: translateY(8px); opacity: 0; } }
 .acc-card__body { flex: 1; }
 .acc-secure { display: flex; gap: var(--s-8); align-items: center; margin-top: var(--s-32); font-size: var(--fs-12); color: var(--text-3); }
 .acc-secure svg { width: 14px; height: 14px; }
+.acc-card.is-shake { animation: accShake 360ms var(--ease); }
+@keyframes accShake { 20%, 60% { transform: translateX(-5px); } 40%, 80% { transform: translateX(5px); } }
 
 .acc-tabs { position: relative; display: grid; grid-template-columns: 1fr 1fr; margin-bottom: var(--s-32); border-bottom: 1px solid var(--line); }
 .acc-tabs button { padding: var(--s-8) 0 var(--s-12); font-size: var(--fs-14); color: var(--text-2); }
@@ -174,26 +78,3 @@ body.af-access-on { background: var(--bg); }
 .acc-view { display: grid; }
 .acc-view pre, .acc-view code { font-size: var(--fs-12); }
 
-/* ---------------------------------------------------------------- responsive */
-@media (max-width: 900px) {
-  .pub-top { grid-template-columns: 1fr auto; }
-  .pub-nav { display: none; }
-  .pub-works, .pub-services { grid-template-columns: minmax(0, 1fr); }
-  .pub-work.is-wide .pub-work__img, .pub-work__img { aspect-ratio: 4 / 3; }
-  .pub-contact__links { grid-template-columns: minmax(0, 1fr); }
-  .pub-sec { padding-top: 80px; }
-  .pub-works { gap: var(--s-48); }
-}
-@media (max-width: 600px) {
-  .pub-top { height: 56px; padding: 0 var(--s-16); }
-  .pub { padding: 0 var(--s-16); }
-  .pub-hero { padding: var(--s-48) 0 var(--s-32); }
-  .pub-cta { gap: var(--s-24); }
-  .pub-feature { margin: 0 calc(-1 * var(--s-16)); }
-  .pub-feature__img { aspect-ratio: 4 / 3; }
-  .pub-feature__bar { padding: var(--s-12) var(--s-16); }
-  .pub-contact__links b { font-size: var(--fs-16); }
-  .pub-foot { padding: var(--s-16); }
-  .acc-card { width: 100%; padding: var(--s-64) var(--s-24) calc(var(--s-24) + env(safe-area-inset-bottom)); animation-name: accUp; }
-  @keyframes accUp { from { transform: translateY(16px); opacity: 0; } }
-}

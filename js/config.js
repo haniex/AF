@@ -18,10 +18,12 @@ export const CONFIG = {
     avatarMB: 2,
     imageMB: 15,
   },
+  // 2B: no personal contacts in the public interface. The studio is reached through Messages inside
+  // the platform. Fill these only with official brand contacts (empty = hidden everywhere).
   CONTACTS: {
-    email: 'enemy1032@gmail.com',
-    telegram: 'uguro',
-    phone: '+7 902 902-67-69',
+    email: '',
+    telegram: '',
+    phone: '',
   },
 };
 

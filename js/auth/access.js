@@ -1,20 +1,22 @@
-// AF ACCESS 3.3 — the public presentation page (real works, services, about, contacts)
-// and the sign-in / registration sheet. The platform itself stays behind Supabase Auth.
-import { t, getLang, setLang, onLang } from '../core/i18n.js';
-import { html, raw, $, $$, icon, modal, setBusy, reducedMotion , sleep } from '../core/ui.js';
+// AF ACCESS 2B — sign-in, registration, password recovery and email confirmation on the public website.
+// The website itself (pages, menus, theme) lives in js/site/site.js; this module renders the auth card
+// into the /login and /signup pages and talks to the existing Supabase Auth (core/auth.js). Nothing is faked:
+// the platform stays behind server-verified sessions.
+import { t, getLang } from '../core/i18n.js';
+import { html, raw, $, $$, icon, modal, setBusy, reducedMotion, sleep } from '../core/ui.js';
 import { CONFIG, isConfigured } from '../config.js';
-import { WORKS, SERVICES } from '../data/works.js';
-import { ABOUT } from '../data/about.js';
+import { mountSite, unmountSite, C as siteCopy } from '../site/site.js';
+import { hashPath, isSitePath } from '../site/paths.js';
 import {
   signIn, signUp, resendConfirmation, requestPasswordReset, completePasswordReset, verifyRecoveryCode, signInWithGoogle, authErrorKey,
 } from '../core/auth.js';
 
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
-let root = null; let offLang = null; let sheetOpen = false; let slide = 0; let onDocKey = null; let mode = 'login'; let pendingEmail = '';
+let root = null; let mode = 'login'; let pendingEmail = '';
 let resendTimer = null; let onEnterCb = () => {}; let flash = null;
 let googleOn = CONFIG.FEATURES.googleOAuth === true;
-let ui = null;
 let googleChecked = false;
+const AUTH_PATHS = ['/login', '/signup'];
 
 /** Ask Supabase Auth which providers are enabled (public endpoint, anon key). */
 async function detectGoogle() {
@@ -31,195 +33,70 @@ async function detectGoogle() {
   } catch (_) { /* provider list is optional */ }
 }
 
-export function mountAccess(el, { initialMode = 'login', message = null, onEnter } = {}) {
+/**
+ * Show the public website. Signed-out visitors who came for the platform (a protected link,
+ * an email link, a recovery or a message) land on /login; everybody else sees the page they opened.
+ */
+export function mountAccess(el, { initialMode = 'login', message = null, onEnter, signedIn = false } = {}) {
+  if (root) unmountAccess();
   root = el; onEnterCb = onEnter || onEnterCb;
   mode = !isConfigured() ? 'setup' : initialMode;
   flash = message;
   // 3.0: "Switch / add account" from the account menu → friendly hint + prefilled email
   const sw = sessionStorage.getItem('af.switch');
   if (sw) { sessionStorage.removeItem('af.switch'); if (!flash && mode === 'login') flash = { type: 'info', text: t('acct.switchFlash') }; }
-  // the sign-in sheet opens by itself when the visitor came for the platform (a protected link, an email link, a message)
-  sheetOpen = mode !== 'login' || !!flash || !!sw || !!sessionStorage.getItem('af.returnTo');
+  const needAuth = !signedIn && (mode !== 'login' || !!flash || !!sw || !!sessionStorage.getItem('af.returnTo'));
+  const p = hashPath(location.hash);
+  if (needAuth && !AUTH_PATHS.includes(p)) history.replaceState(null, '', mode === 'register' ? '#/signup' : '#/login');
+  else if (p !== '' && !isSitePath(p)) history.replaceState(null, '', '#/'); // e.g. right after signing out on a workspace page
   document.body.classList.add('af-access-on');
-  root.innerHTML = '<div class="acc-ui"></div>';
-  ui = root.querySelector('.acc-ui');
-  renderShell();
-  offLang = onLang(() => { renderShell(); });
-  onDocKey = (e) => { if (e.key === 'Escape' && sheetOpen && mode !== 'entering' && !document.querySelector('.af-modal')) closeSheet(); };
-  document.addEventListener('keydown', onDocKey);
+  root.innerHTML = '<div class="acc" data-mode="login"></div>';
+  mountSite(root.firstElementChild, { signedIn, onAuthView, onLeaveAuth });
   detectGoogle();
 }
 
 export function unmountAccess() {
-  offLang?.(); offLang = null;
-  if (onDocKey) document.removeEventListener('keydown', onDocKey); onDocKey = null;
   clearInterval(resendTimer);
+  unmountSite();
   if (root) root.innerHTML = '';
+  root = null;
   document.body.classList.remove('af-access-on', 'af-no-scroll');
 }
 
-const L = (o, k) => o?.[`${k}_${getLang()}`] || o?.[`${k}_ru`] || '';
-const CAT = { product: 'pub.catProduct', arch: 'pub.catArch', character: 'pub.catCharacter', motion: 'pub.catMotion' };
-const FEATURED = WORKS.slice(0, 4);
-const ARROW_L = '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M19 12H5M11 6l-6 6 6 6"/></svg>';
-const ARROW_R = '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h14M13 6l6 6-6 6"/></svg>';
-
-function renderShell() {
-  const c = CONFIG.CONTACTS || {};
-  const tg = String(c.telegram || '').replace(/^@/, '');
-  ui.innerHTML = String(html`
-  <div class="acc" data-mode="${mode}">
-    <header class="pub-top">
-      <a class="pub-logo" href="./" aria-label="AF STUDIO"><b>AF</b><span>STUDIO</span></a>
-      <nav class="pub-nav" aria-label="${t('pub.navLabel')}">
-        <a href="#works" data-scroll="works">${t('pub.works')}</a><a href="#services" data-scroll="services">${t('pub.services')}</a>
-        <a href="#about" data-scroll="about">${t('pub.about')}</a><a href="#contact" data-scroll="contact">${t('pub.contact')}</a>
-      </nav>
-      <div class="pub-top__right">
-        <div class="pub-lang" role="group" aria-label="Language">
-          <button type="button" data-lang="ru" aria-pressed="${getLang() === 'ru'}" class="${getLang() === 'ru' ? 'is-on' : ''}">RU</button>
-          <button type="button" data-lang="en" aria-pressed="${getLang() === 'en'}" class="${getLang() === 'en' ? 'is-on' : ''}">EN</button>
-        </div>
-        <button type="button" class="pub-signin" data-auth="login">${t('pub.signIn')}</button>
-      </div>
-    </header>
-
-    <main class="pub">
-      <section class="pub-hero">
-        <p class="pub-eyebrow">${t('pub.eyebrow')}</p>
-        <h1>${t('pub.title1')}<br />${t('pub.title2')}</h1>
-        <p class="pub-lead">${t('pub.lead')}</p>
-        <div class="pub-cta">
-          <a href="#works" data-scroll="works" class="pub-link pub-link--line">${t('pub.seeWorks')} <span aria-hidden="true">↓</span></a>
-          <a href="#contact" data-scroll="contact" class="pub-link">${t('pub.discuss')} <span aria-hidden="true">↗</span></a>
-        </div>
-      </section>
-
-      <section class="pub-feature" aria-roledescription="carousel" aria-label="${t('pub.featured')}">
-        <div class="pub-feature__img">${FEATURED.map((w, i) => html`<img src="${w.cover}" alt="${L(w, 'title')}" ${i === 0 ? '' : 'loading="lazy"'} class="${i === slide ? 'is-on' : ''}" data-slide="${i}" decoding="async" />`)}</div>
-        <div class="pub-feature__bar">
-          <div><small data-f-cat></small><b data-f-title></b></div>
-          <div class="pub-feature__nav"><span class="af-num" data-f-count></span>
-            <button type="button" data-f-prev aria-label="${t('pub.prev')}">${raw(ARROW_L)}</button>
-            <button type="button" data-f-next aria-label="${t('pub.next')}">${raw(ARROW_R)}</button></div>
-        </div>
-      </section>
-
-      <section class="pub-sec" id="works">
-        <header class="pub-sec__head"><h2>${t('pub.works')}</h2><p>${t('pub.worksSub')}</p></header>
-        <div class="pub-works">${WORKS.map((w, i) => html`
-          <button type="button" class="pub-work ${i % 3 === 0 ? 'is-wide' : ''}" data-work="${w.id}">
-            <span class="pub-work__img"><img src="${w.cover}" alt="${L(w, 'title')}" loading="lazy" decoding="async" /></span>
-            <span class="pub-work__cap"><b>${L(w, 'title')}</b><small>${t(CAT[w.category])} · ${w.year}</small></span>
-          </button>`)}</div>
-      </section>
-
-      <section class="pub-sec" id="services">
-        <header class="pub-sec__head"><h2>${t('pub.services')}</h2></header>
-        <ol class="pub-services">${SERVICES.map((s) => html`<li><h3>${L(s, 'title')}</h3><p>${L(s, 'desc')}</p></li>`)}</ol>
-      </section>
-
-      <section class="pub-sec pub-about" id="about">
-        <header class="pub-sec__head"><h2>${t('pub.about')}</h2></header>
-        <div class="pub-about__body">
-          <p class="pub-about__lead">${ABOUT.lead[getLang()] || ABOUT.lead.ru}</p>
-          <p>${ABOUT.text[getLang()] || ABOUT.text.ru}</p>
-          <p class="pub-tools"><span>${t('pub.tools')}</span> ${ABOUT.tools.join(' · ')}</p>
-        </div>
-      </section>
-
-      <section class="pub-sec pub-contact" id="contact">
-        <header class="pub-sec__head"><h2>${t('pub.contactTitle')}</h2><p>${t('pub.contactSub')}</p></header>
-        <div class="pub-contact__links">
-          ${c.email ? html`<a href="mailto:${c.email}"><small>Email</small><b>${c.email}</b></a>` : ''}
-          ${tg ? html`<a href="https://t.me/${tg}" target="_blank" rel="noopener noreferrer"><small>Telegram</small><b>@${tg}</b></a>` : ''}
-          ${c.phone ? html`<a href="tel:${String(c.phone).replace(/[^\d+]/g, '')}"><small>${t('pub.phone')}</small><b>${c.phone}</b></a>` : ''}
-        </div>
-        <div class="pub-cta pub-cta--left">
-          <button type="button" class="pub-btn" data-auth="register">${t('pub.createAccount')}</button>
-          <button type="button" class="pub-link" data-auth="login">${t('pub.haveAccount')}</button>
-        </div>
-      </section>
-    </main>
-
-    <footer class="pub-foot">
-      <span>© ${new Date().getFullYear()} AF STUDIO · ${t('pub.author')}</span>
-      <span><button type="button" class="pub-link" data-legal="terms">${t('legal.terms')}</button> · <button type="button" class="pub-link" data-legal="privacy">${t('legal.privacy')}</button></span>
-    </footer>
-
-    <div class="acc-sheet" ${sheetOpen ? '' : 'hidden'} role="dialog" aria-modal="true" aria-label="AF STUDIO">
-      <div class="acc-sheet__backdrop" data-sheet-close></div>
-      <div class="acc-card" role="region" aria-live="polite">
-        <button type="button" class="af-icon-btn acc-sheet__x" data-sheet-close aria-label="${t('common.close')}">${icon('x')}</button>
-        <div class="acc-card__body"></div>
-        <p class="acc-secure">${icon('shield')}<span>${t('access.secureNote')}</span></p>
-      </div>
-    </div>
-  </div>`);
-
-  $$('[data-lang]', root).forEach((b) => b.addEventListener('click', () => setLang(b.dataset.lang)));
-  $$('[data-legal]', root).forEach((b) => b.addEventListener('click', () => openLegal(b.dataset.legal)));
-  $$('[data-scroll]', root).forEach((a) => a.addEventListener('click', (e) => {
-    e.preventDefault(); // anchors must not touch the hash: it belongs to the platform router
-    document.getElementById(a.dataset.scroll)?.scrollIntoView({ behavior: reducedMotion() ? 'auto' : 'smooth', block: 'start' });
-  }));
-  $$('[data-auth]', root).forEach((b) => b.addEventListener('click', () => openSheet(b.dataset.auth)));
-  $$('[data-sheet-close]', root).forEach((b) => b.addEventListener('click', closeSheet));
-  $$('[data-work]', root).forEach((b) => b.addEventListener('click', () => openWork(b.dataset.work)));
-  $('[data-f-prev]', root).addEventListener('click', () => setSlide(slide - 1));
-  $('[data-f-next]', root).addEventListener('click', () => setSlide(slide + 1));
-  setSlide(slide);
-  renderCard();
-  if (sheetOpen) document.body.classList.add('af-no-scroll');
+/** A workspace link was opened without a session: show the sign-in page (the return route is already stored). */
+export function requireLogin() {
+  if (!['login', 'register'].includes(mode)) mode = 'login';
+  history.replaceState(null, '', '#/login');
 }
 
-function setSlide(i) {
-  slide = (i + FEATURED.length) % FEATURED.length;
-  const w = FEATURED[slide];
-  $$('[data-slide]', root).forEach((img) => img.classList.toggle('is-on', +img.dataset.slide === slide));
-  $('[data-f-cat]', root).textContent = `${t(CAT[w.category])} · ${w.year}`;
-  $('[data-f-title]', root).textContent = L(w, 'title');
-  $('[data-f-count]', root).textContent = `${String(slide + 1).padStart(2, '0')} / ${String(FEATURED.length).padStart(2, '0')}`;
-}
-
-function openSheet(m) {
-  if (m && m !== mode && ['login', 'register'].includes(m)) { mode = m; }
-  sheetOpen = true;
-  const sh = $('.acc-sheet', root); sh.hidden = false;
-  document.body.classList.add('af-no-scroll');
+// The website tells us when an auth page is shown / left.
+function onAuthView(kind) {
+  if (kind === 'signup' && mode === 'login') mode = 'register';
+  if (kind === 'login' && mode === 'register') mode = 'login';
   renderCard();
 }
-function closeSheet() {
-  sheetOpen = false;
-  const sh = $('.acc-sheet', root); if (sh) sh.hidden = true;
-  document.body.classList.remove('af-no-scroll');
-  if (!['login', 'register'].includes(mode)) { mode = 'login'; flash = null; }
-  $('[data-auth="login"]', root)?.focus();
+function onLeaveAuth() {
+  clearInterval(resendTimer);
+  if (!['login', 'register', 'setup'].includes(mode)) mode = 'login';
+  flash = null;
 }
-
-function openWork(id) {
-  const w = WORKS.find((x) => x.id === id); if (!w) return;
-  const body = document.createElement('div');
-  body.className = 'pub-lightbox';
-  body.innerHTML = String(html`
-    <div class="pub-lightbox__imgs">${(w.gallery.length ? w.gallery : [w.cover]).map((src) => html`<img src="${src}" alt="${L(w, 'title')}" loading="lazy" decoding="async" />`)}</div>
-    <p class="pub-lightbox__lead">${L(w, 'lead')}</p>
-    <dl class="props">
-      <div><dt>${t('pub.category')}</dt><dd>${t(CAT[w.category])}</dd></div>
-      <div><dt>${t('pub.year')}</dt><dd>${w.year}</dd></div>
-      <div><dt>${t('pub.toolsShort')}</dt><dd>${w.tools.join(', ')}</dd></div>
-      ${L(w, 'time') ? html`<div><dt>${t('pub.time')}</dt><dd>${L(w, 'time')}</dd></div>` : ''}
-      ${L(w, 'result') ? html`<div><dt>${t('pub.result')}</dt><dd>${L(w, 'result')}</dd></div>` : ''}
-    </dl>`);
-  modal({ title: L(w, 'title'), size: 'xl', body, actions: [{ label: t('common.close'), value: null }, { label: t('pub.discuss'), primary: true, onClick: (_, close) => { close(null); setTimeout(() => document.getElementById('contact')?.scrollIntoView({ behavior: 'smooth' }), 240); return false; } }] });
+/** Switch between the two auth pages (keeps the address in sync with the form). */
+function goAuth(m) {
+  mode = m;
+  const p = hashPath(location.hash);
+  if (m === 'register' && p !== '/signup') { location.hash = '#/signup'; return; }
+  if (m === 'login' && p === '/signup') { location.hash = '#/login'; return; }
+  renderCard();
 }
 
 // ---------------------------------------------------------------------
 // Card views
 // ---------------------------------------------------------------------
 function renderCard() {
-  const body = $('.acc-card__body', root);
+  const body = root && $('.acc-card__body', root);
+  if (!body) return; // not on an auth page
   $('.acc', root).dataset.mode = mode;
+  const note = $('[data-secure-note]', root); if (note) note.textContent = t('access.secureNote');
   clearInterval(resendTimer);
   const tabs = (mode === 'login' || mode === 'register') ? html`
     <div class="acc-tabs" role="tablist">
@@ -230,8 +107,8 @@ function renderCard() {
   const views = { login: viewLogin, register: viewRegister, forgot: viewForgot, reset: viewReset, resetCode: viewResetCode, confirm: viewConfirm, setup: viewSetup, entering: viewEntering };
   body.innerHTML = String(html`${tabs}${flash ? html`<div class="acc-flash acc-flash--${flash.type || 'info'}" role="status">${flash.text}</div>` : ''}<div class="acc-view">${views[mode]()}</div>`);
   flash = null;
-  $$('[data-tab]', body).forEach((b) => b.addEventListener('click', () => { if (b.dataset.tab !== mode) { mode = b.dataset.tab; renderCard(); } }));
-  $$('[data-go]', body).forEach((b) => b.addEventListener('click', (e) => { e.preventDefault(); mode = b.dataset.go; renderCard(); }));
+  $$('[data-tab]', body).forEach((b) => b.addEventListener('click', () => { if (b.dataset.tab !== mode) goAuth(b.dataset.tab); }));
+  $$('[data-go]', body).forEach((b) => b.addEventListener('click', (e) => { e.preventDefault(); goAuth(b.dataset.go); }));
   $$('[data-legal]', body).forEach((b) => b.addEventListener('click', (e) => { e.preventDefault(); openLegal(b.dataset.legal); }));
   $$('.acc-eye', body).forEach(bindEye);
   bindForms(body);
@@ -507,9 +384,10 @@ async function enter() {
 
 function shake(n) { if (!n || reducedMotion()) return; n.classList.remove('is-shake'); void n.offsetWidth; n.classList.add('is-shake'); }
 
+/** Short terms / privacy summary (the same text as the website pages) without leaving the form. */
 function openLegal(kind) {
+  const p = siteCopy().company[kind === 'terms' ? 'terms' : 'privacy'];
   modal({ title: t(kind === 'terms' ? 'legal.terms' : 'legal.privacy'), size: 'sm',
-    body: html`<p class="af-muted">${t(kind === 'terms' ? 'access.termsText' : 'access.privacyText')}</p>`,
+    body: html`<p class="af-muted">${p.lead}</p><dl class="props">${p.sections.map(([k, v]) => html`<div><dt>${k}</dt><dd>${v}</dd></div>`)}</dl>`,
     actions: [{ label: t('common.close'), primary: true }] });
 }
-

@@ -82,8 +82,8 @@ Deno.serve(async (req) => {
 // =====================================================================
 const P = {
   base: {
-    en: 'You are AF AI, the intelligent assistant of the AF STUDIO platform (3D visualization studio of Alexander Frolov).',
-    ru: 'Ты — AF AI, интеллектуальный помощник платформы AF STUDIO (студия 3D-визуализации Александра Фролова).',
+    en: 'You are AF AI, the intelligent assistant of the AF STUDIO platform (a workspace with a 3D visualization studio).',
+    ru: 'Ты — AF AI, интеллектуальный помощник платформы AF STUDIO (рабочее пространство со студией 3D-визуализации).',
   },
   general: {
     en: [

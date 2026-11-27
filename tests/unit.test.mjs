@@ -71,7 +71,7 @@ test('estimate() reproduces the FAQ anchors', () => {
 
 test('formatters', () => {
   assert.equal(projectNo(42), 'AF-00042');
-  assert.equal(initials('Александр Фролов'), 'АФ');
+  assert.equal(initials('Анна Смирнова'), 'АС');
 });
 
 
@@ -503,7 +503,7 @@ test('3.3 public page: only real works from /images, stock image excluded', () =
 
 test('3.3 workspace helpers: greeting, attention, activity, recency', () => {
   assert.equal(WS.greetingKey(3), 'ws.night'); assert.equal(WS.greetingKey(9), 'ws.morning'); assert.equal(WS.greetingKey(14), 'ws.day'); assert.equal(WS.greetingKey(20), 'ws.evening');
-  assert.equal(WS.firstName({ full_name: 'Александр Фролов' }), 'Александр'); assert.equal(WS.firstName(null, 'sasha@x.ru'), 'sasha');
+  assert.equal(WS.firstName({ full_name: 'Анна Смирнова' }), 'Анна'); assert.equal(WS.firstName(null, 'sasha@x.ru'), 'sasha');
   const ns = [{ id: 1, type: 'review_request', read_at: null }, { id: 2, type: 'new_user', read_at: null }, { id: 3, type: 'message', read_at: '2026-01-01' }];
   assert.deepEqual(WS.needsAttention(ns).map((n) => n.id), [1]);
   const s = WS.byUpdated([{ id: 'a', updated_at: '2026-01-01' }, { id: 'b', updated_at: '2026-03-01' }, { id: 'c', created_at: '2026-02-01' }]);
@@ -769,4 +769,69 @@ test('2A shell: sidebar areas, real create actions, studio route, workspace styl
   assert.ok(ws.includes('@media (max-width: 860px)') && ws.includes('@media (min-width: 861px) and (max-width: 1100px)'), 'phone and tablet layouts');
   for (const k of ['ov.title', 'ov.sub']) assert.notEqual(t('wx.' + k), 'wx.' + k);
   assert.equal(t('wx.ov.title'), 'Добро пожаловать в AF STUDIO');
+});
+
+
+// =====================================================================
+// 2B public website — routes, copy, theme separation, personal data
+// =====================================================================
+test('2B site paths: public vs workspace routes', async () => {
+  const P = await import('../js/site/paths.js');
+  for (const p of ['/', '/pricing', '/pricing/free', '/product/3d-lab', '/solutions/teams', '/resources/api', '/company/terms', '/login', '/signup']) assert.ok(P.isSitePath(p), p);
+  for (const p of ['/overview', '/projects', '/projects/abc', '/ai', '/documents', '/tasks', '/studio', '/lab', '/settings', '']) assert.ok(!P.isSitePath(p), p);
+  assert.equal(P.hashPath('#/pricing/free?x=1'), '/pricing/free'); assert.equal(P.hashPath(''), ''); assert.equal(P.hashPath('#'), '');
+  assert.ok(!P.isSiteHash(''), 'an empty hash is decided by the session (site for guests, workspace for members)');
+});
+
+test('2B site copy: RU and EN have identical structure (keys and list lengths)', async () => {
+  const { RU } = await import('../js/site/content-ru.js'); const { EN } = await import('../js/site/content-en.js');
+  const shape = (o, p = '') => (Array.isArray(o) ? [p + '#' + o.length, ...o.flatMap((v, i) => (v && typeof v === 'object' ? shape(v, p + i + '.') : []))]
+    : Object.entries(o).flatMap(([k, v]) => (v && typeof v === 'object' ? shape(v, p + k + '.') : [p + k])));
+  assert.deepEqual(shape(RU).sort(), shape(EN).sort());
+});
+
+test('2B site: every menu item is a real page in both languages, no dead or "#" links', async () => {
+  const S = await import('../js/site/site.js');
+  const P = await import('../js/site/paths.js');
+  for (const m of S.MENUS) for (const [, path] of m.items) assert.ok(S.SITE_ROUTES.includes(path), path);
+  for (const lang of ['ru', 'en']) {
+    setLang(lang);
+    for (const path of S.SITE_ROUTES) {
+      const r = S.resolvePage(path);
+      assert.notEqual(r.id, 'not-found', lang + ' ' + path);
+      assert.ok(!/undefined|\[object Object\]|NaN/.test(r.html), lang + ' ' + path + ' renders a placeholder');
+      assert.ok(!/href="#"/.test(r.html), lang + ' ' + path + ' has href="#"');
+      for (const [, h] of r.html.matchAll(/href="#([^"]*)"/g)) {
+        const p = h.split('?')[0];
+        if (P.isSitePath(p)) assert.notEqual(S.resolvePage(p).id, 'not-found', `${lang} ${path} → dead link ${h}`);
+      }
+    }
+    assert.equal(S.resolvePage('/pricing/gold').id, 'not-found');
+  }
+  setLang('ru');
+  const pricing = S.resolvePage('/pricing').html;
+  assert.ok(!/₽\s*\d|\$\s*\d|\d+\s*₽/.test(pricing), 'no invented prices');
+});
+
+test('2B theme separation: website and workspace keep their own theme', () => {
+  const th = readFileSync(join(ROOT, 'js/core/theme.js'), 'utf8');
+  assert.ok(th.includes("const SITE_KEY = 'af.site.theme'") && th.includes("=== 'dark' ? 'dark' : 'light'"), 'website: light by default, own key');
+  const site = th.slice(th.indexOf('export function applySiteTheme'), th.indexOf('export function initTheme'));
+  assert.ok(!site.includes('localStorage.setItem(KEY') && !site.includes("'af:theme'"), 'website switch never writes the workspace theme');
+  const main = readFileSync(join(ROOT, 'js/main.js'), 'utf8');
+  assert.ok(main.includes("mounted = 'app';") && main.includes('initTheme(); // 2B'), 'workspace re-applies its own theme');
+  const router = readFileSync(join(ROOT, 'js/core/router.js'), 'utf8');
+  assert.ok(router.includes('isSitePath(parseHash().path)'), 'workspace router ignores website routes');
+});
+
+test('2B personal data: none in the public interface, metadata, config or the AI prompt', () => {
+  // the guarded words are stored encoded so that this public file does not repeat them
+  const WORDS = ["0KTRgNC+0LvQvtCy", "RnJvbG92", "0JDQu9C10LrRgdCw0L3QtNGAINCU0LzQuNGC0YDQuNC10LLQuNGH", "QWxleGFuZGVyIERtaXRyaWV2aWNo", "0JDQu9C10LrRgdCw0L3QtNGAINCk0YDQvtC70L7Qsg==", "QWxleGFuZGVyIEZyb2xvdg==", "0KPQt9C70L7Qsg==", "VXpsb3Y=", "0KLRg9C70YzRgdC60LDRjw==", "VHVsYSBPYmxhc3Q=", "ZW5lbXkxMDMy", "dC5tZS91Z3Vybw==", "OTAyLTY3LTY5"].map((b) => Buffer.from(b, 'base64').toString('utf8'));
+  const RE = new RegExp(WORDS.map((w) => w.replace(/[.*+?^${}()|[\]\\/]/g, '\\$&')).join('|'));
+  const walk = (d) => readdirSync(d).flatMap((f) => { const p = join(d, f); return statSync(p).isDirectory() ? walk(p) : [p]; });
+  const files = [...walk(join(ROOT, 'js')), ...walk(join(ROOT, 'css')), join(ROOT, 'index.html'), join(ROOT, 'admin.html'), join(ROOT, '404.html'),
+    join(ROOT, 'supabase/functions/ai-chat/index.ts'), join(ROOT, 'supabase/dashboard/ai-chat.ts')];
+  for (const f of files) assert.ok(!RE.test(readFileSync(f, 'utf8')), 'personal data in ' + f);
+  const cfg = readFileSync(join(ROOT, 'js/config.js'), 'utf8');
+  assert.ok(/email: ''/.test(cfg) && /telegram: ''/.test(cfg) && /phone: ''/.test(cfg), 'no personal contacts in the config');
 });

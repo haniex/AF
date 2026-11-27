@@ -1,6 +1,7 @@
 // Hash router with a single, centralized auth guard.
 // Routes are lazy-loaded view modules exporting render(container, ctx) → cleanup?
 import { auth } from './auth.js';
+import { isSitePath } from '../site/paths.js';
 
 const routes = [];
 let container = null;
@@ -39,6 +40,8 @@ export const currentPath = () => parseHash().path;
 async function resolve() {
   if (!started) return;
   const my = ++token;
+  // 2B: public website routes (#/, #/pricing, #/product/…) belong to the website, not to the workspace
+  if (isSitePath(parseHash().path) && location.hash.replace(/^#/, '') !== '') return;
   // ---- CENTRAL GUARD: no verified session → no view is ever rendered
   if (!auth.user) {
     sessionStorage.setItem('af.returnTo', location.hash || '#/overview');

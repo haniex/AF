@@ -26,7 +26,7 @@ on conflict (id) do nothing;
 -- Testimonials exactly as published on the current site. Owner: confirm they are real or unpublish in AF Admin.
 insert into public.reviews(author,role_ru,role_en,quote_ru,quote_en,rating,sort)
 select * from (values
-('Мария К.','Product Manager · TechBrand','Product Manager · TechBrand','«Александр сделал визуализацию, которая превзошла все ожидания. Клиенты сразу захотели купить продукт. Работали быстро и без лишних правок.»','«Alexander delivered a visualization that exceeded all expectations. Clients immediately wanted to buy the product. Fast work, almost no revisions.»',5,0),
+('Мария К.','Product Manager · TechBrand','Product Manager · TechBrand','«Студия сделала визуализацию, которая превзошла все ожидания. Клиенты сразу захотели купить продукт. Работали быстро и без лишних правок.»','«The studio delivered a visualization that exceeded all expectations. Clients immediately wanted to buy the product. Fast work, almost no revisions.»',5,0),
 ('Elena V.','Art Director · Global Agency','Art Director · Global Agency','«Лучший 3D-специалист, с которым я работал. Качество на уровне международных студий, при этом коммуникация простая и человечная. Рекомендую без оговорок.»','«The best 3D specialist I have worked with. Quality at international studio level, yet communication is simple and human. Recommend without reservations.»',5,1),
 ('Дмитрий С.','Creative Director · Studio Nova','Creative Director · Studio Nova','«Работает быстро, точно понимает задачу и всегда предлагает сильные визуальные решения. Надёжный партнёр на долгий срок.»','«Works fast, understands the brief precisely and always offers strong visual solutions. A reliable long-term partner.»',5,2)
 ) v(author,role_ru,role_en,quote_ru,quote_en,rating,sort)
@@ -122,18 +122,18 @@ I can prepare versions for Instagram, banners, decks and catalogs. Tell me where
 - Timezone: MSK (UTC+3), flexible
 
 Languages: Russian and English.',5),
-('about','Об Александре Фролове / AF','About Alexander Frolov / AF','Я — Александр Дмитриевич Фролов, 3D-графический дизайнер из Узловой, Тульская область. Уже 12 лет я превращаю идеи в объёмные, живые изображения.
+('about','О студии AF STUDIO','About AF STUDIO','AF STUDIO — студия 3D-визуализации внутри платформы AF STUDIO.
 
-Моя специализация — фотореалистичная продуктовая и архитектурная визуализация, character design и motion-графика. Работаю с клиентами по всему миру, сочетая техническую точность с художественным вкусом. Каждый проект начинается с глубокого понимания задачи и заканчивается изображением, которое продаёт, вдохновляет и остаётся в памяти.
+Направления — фотореалистичная продуктовая и архитектурная визуализация, character design и motion-графика. Студия работает онлайн, сочетая техническую точность с художественным вкусом. Каждый проект начинается с понимания задачи и заканчивается изображением, которое продаёт, вдохновляет и остаётся в памяти.
 
 Инструменты: Blender, Cinema 4D, Octane, Redshift, ZBrush, Substance, After Effects, Photoshop, Unreal Engine, Marvelous Designer.
 - Полный цикл: от концепта до финального рендера и композитинга
 - Работа с брендами, студиями и частными заказчиками
 - Сроки от 3 дней до 6 недель в зависимости от сложности
 
-Опыт: 12 лет.','I am Alexander Dmitrievich Frolov, a 3D graphic designer from Uzlovaya, Tula Oblast. For 12 years I have been turning ideas into volumetric, living images.
+Опыт: 12 лет.','AF STUDIO is a 3D visualization studio inside the AF STUDIO platform.
 
-My focus is photorealistic product and architectural visualization, character design and motion graphics. I work with clients worldwide, combining technical precision with artistic taste. Every project starts with a deep understanding of the brief and ends with an image that sells, inspires and stays in memory.
+Focus: photorealistic product and architectural visualization, character design and motion graphics. The studio works remotely, combining technical precision with artistic taste. Every project starts with a deep understanding of the brief and ends with an image that sells, inspires and stays in memory.
 
 Tools: Blender, Cinema 4D, Octane, Redshift, ZBrush, Substance, After Effects, Photoshop, Unreal Engine, Marvelous Designer.
 - Full pipeline: from concept to final render and compositing
@@ -187,13 +187,7 @@ Experience: 12 years.',10),
 - Logo animation
 - Product animation
 - Full CG films',12),
-('contacts','Контакты','Contacts','Email: enemy1032@gmail.com
-Telegram: @uguro (https://t.me/uguro)
-Телефон: +7 902 902-67-69
-Локация: Узловая, Тульская область, Россия. Работа удалённо по всему миру, часовой пояс MSK (UTC+3).','Email: enemy1032@gmail.com
-Telegram: @uguro (https://t.me/uguro)
-Phone: +7 902 902-67-69
-Location: Uzlovaya, Tula Oblast, Russia. Remote work worldwide, timezone MSK (UTC+3).',13)
+('contacts','Контакты','Contacts','Связь со студией — через раздел «Сообщения» внутри платформы AF STUDIO (после входа). Работаем онлайн.','Reach the studio through Messages inside the AF STUDIO platform (after signing in). Remote work.',13)
 ) v(topic,title_ru,title_en,body_ru,body_en,sort)
 where not exists (select 1 from public.kb_articles);
 
@@ -250,6 +244,6 @@ insert into public.ai_settings(id) values (1) on conflict (id) do nothing;
 -- ---------------------------------------------------------------------
 -- FIRST ADMIN (run manually once, after the owner registered):
 --   insert into public.user_roles(user_id, role)
---   select id, 'admin' from auth.users where email = 'enemy1032@gmail.com'
+--   select id, 'admin' from auth.users where email = 'admin@example.com'
 --   on conflict do nothing;
 -- ---------------------------------------------------------------------

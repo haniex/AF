@@ -11,6 +11,7 @@ import { initFx } from './core/fx.js';
 import { initMobile } from './core/mobile.js';
 import { loadPreferences, getPreferences, clearPreferences, applySnapshot } from './core/preferences.js';
 import { clearUsage } from './core/ai-usage.js';
+import { hashPath, isSitePath, isSiteHash } from './site/paths.js';
 
 const ROUTES = [
   ['/overview', () => import('./views/overview.js'), 'nav.overview'],
@@ -43,6 +44,7 @@ const boot = $('#af-boot');
 const authRoot = $('#af-auth');
 const appRoot = $('#af-app');
 let shell = null; let access = null;
+let mounted = null; // 'site' | 'app' — what is mounted right now
 
 function hideBoot() {
   if (!boot) return;
@@ -50,13 +52,15 @@ function hideBoot() {
   setTimeout(() => boot.remove(), reducedMotion() ? 0 : 700);
 }
 
+/** The public website (also for signed-in visitors of #/, #/pricing …) incl. sign-in / sign-up pages. */
 async function showAccess(opts = {}) {
+  mounted = 'site';
   appMounted = false;
   if (shell) { stopRouter(); shell.unmountShell(); shell = null; }
   appRoot.hidden = true; appRoot.innerHTML = '';
   access = access || (await import('./auth/access.js'));
   authRoot.hidden = false;
-  access.mountAccess(authRoot, { ...opts, onEnter: () => showApp() });
+  access.mountAccess(authRoot, { ...opts, signedIn: !!auth.user, onEnter: () => showApp() });
   hideBoot();
 }
 
@@ -65,8 +69,10 @@ async function showApp() {
   if (!auth.user) return showAccess();
   if (appMounted) return;
   appMounted = true;
+  mounted = 'app';
   if (access) access.unmountAccess();
   authRoot.hidden = true;
+  initTheme(); // 2B: the workspace theme (dark by default) — independent from the website theme
   // Phase 1A: dark is the main theme again (owner decision). Version 3.3 switched every account to light
   // once per device (flag af.theme.v33). That forced switch is undone once per device; after that the
   // user's own choice (sun/moon button or Settings) is respected. New accounts get the DB default (dark).
@@ -89,7 +95,7 @@ async function showApp() {
   if (back && /^#\/[\w\-/?=&%.]*$/.test(back) && back !== location.hash) history.replaceState(null, '', back);
   // Start page applies ONLY when the platform is opened without an explicit route
   // (direct links, returnTo after sign-in, recovery links and reloads keep their route).
-  if (!location.hash || location.hash === '#') {
+  if (!location.hash || location.hash === '#' || isSiteHash(location.hash)) {
     const sp = getPreferences().workspace.start_page;
     history.replaceState(null, '', '#/' + (['overview', 'projects', 'ai', 'portfolio'].includes(sp) ? sp : 'overview'));
   }
@@ -102,6 +108,23 @@ async function showApp() {
 
 document.addEventListener('click', (e) => { if (e.target.closest('[data-reload]')) location.reload(); });
 
+// 2B: one place decides whether a hash belongs to the website or to the workspace.
+// Registered before both routers, so it runs first on every change.
+const AUTH_PAGES = ['/login', '/signup'];
+function onHashChange() {
+  const p = hashPath(location.hash);
+  const site = p === '' ? !auth.user : isSitePath(p);
+  if (auth.user) {
+    if (site && AUTH_PAGES.includes(p)) { history.replaceState(null, '', '#/overview'); if (mounted !== 'app') showApp(); return; }
+    if (site) { if (mounted !== 'site') showAccess(); return; }
+    if (mounted !== 'app') showApp();
+    return;
+  }
+  if (site) { if (mounted !== 'site') showAccess(); return; }
+  sessionStorage.setItem('af.returnTo', location.hash); // a workspace link without a session → sign in, then come back
+  if (mounted === 'site' && access) access.requireLogin(); else showAccess();
+}
+
 (async function start() {
   initTheme();
   applyPrefs();
@@ -109,7 +132,7 @@ document.addEventListener('click', (e) => { if (e.target.closest('[data-reload]'
   initFx();
   initMobile();
   applyI18n(document);
-  if (location.hash.startsWith('#/')) sessionStorage.setItem('af.returnTo', location.hash);
+  if (location.hash.startsWith('#/') && !isSiteHash(location.hash)) sessionStorage.setItem('af.returnTo', location.hash);
   $('#af-boot-text') && ($('#af-boot-text').textContent = t('boot.checking'));
   if (!isConfigured()) return showAccess({ initialMode: 'setup' });
 
@@ -118,12 +141,13 @@ document.addEventListener('click', (e) => { if (e.target.closest('[data-reload]'
   catch (e) { console.error(e); return showAccess({ message: { type: 'err', text: t('errors.network') } }); }
 
   auth.on('signedout', () => { clearPreferences(); clearUsage(); showAccess(); });
+  window.addEventListener('hashchange', onHashChange);
   auth.on('recovery', () => showAccess({ initialMode: 'reset' }));
   auth.on('signedin', () => { if (!shell) showApp(); });
 
   if (res.recovery) return showAccess({ initialMode: 'reset' });
   if (res.recoveryFailed) return showAccess({ initialMode: 'resetCode', message: { type: 'info', text: t('access.recoveryOtherBrowser') } });
-  if (res.user) return showApp();
+  if (res.user) return isSiteHash(location.hash) && !AUTH_PAGES.includes(hashPath(location.hash)) ? showAccess() : showApp();
   if (res.urlError) return showAccess({ message: { type: 'err', text: t(res.urlError) } });
   if (res.flow === 'confirm') return showAccess({ message: { type: 'ok', text: t('access.confirmed') } });
   return showAccess();

@@ -72,7 +72,7 @@ for (const w of WIDTHS) {
       test.skip(!EMAIL || !PASSWORD, 'set AF_EMAIL and AF_PASSWORD to check the signed-in platform');
       const errs = watch(page);
       await page.goto(BASE + 'index.html');
-      await page.click('.pub-signin'); await page.waitForSelector('.acc-sheet:not([hidden]) #email');
+      await page.click('.pub-signin'); await page.waitForSelector('.st-auth .acc-card #email');
       await page.fill('#email', EMAIL); await page.fill('#password', PASSWORD);
       await page.click('.acc-form [type=submit]');
       await page.waitForSelector('#af-app:not([hidden]) .wx-tabbar', { timeout: 30000 });

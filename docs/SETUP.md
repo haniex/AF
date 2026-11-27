@@ -42,7 +42,7 @@ supabase db push          # применит supabase/migrations/* по поря
 2. В SQL Editor:
 ```sql
 insert into public.user_roles(user_id, role)
-select id, 'admin' from auth.users where email = 'enemy1032@gmail.com'
+select id, 'admin' from auth.users where email = 'admin@example.com'
 on conflict do nothing;
 ```
 Дальнейшие роли назначаются в AF Admin → Пользователи (проверка на сервере, `admin_set_role`).
