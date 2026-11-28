@@ -554,7 +554,9 @@ async function handle(req: Request): Promise<Response> {
     detailed: lang === 'en' ? 'Give thorough, well-structured answers: reasoning, options, risks and next steps.' : 'Отвечай подробно и структурированно: логика, варианты, риски и следующие шаги.',
   }[prefs.response_style];
   // web search: general context only (studio facts must come from the AF knowledge base), admin can switch it off
-  const useWeb = scope === 'general' && s.web_search !== false && body.web !== false;
+  // Internet access is a standing capability, not a per-message toggle the client can turn off — only the
+  // admin kill-switch (ai_settings.web_search) and scope (studio facts come from the AF knowledge base) gate it.
+  const useWeb = scope === 'general' && s.web_search !== false;
   const system = buildSystem({
     lang, scope, mode, outputType, replyLang, style, web: useWeb,
     // owner notes are AF-oriented; in general scope they are applied only to studio questions
@@ -582,6 +584,7 @@ async function handle(req: Request): Promise<Response> {
   const specSys = specialistPrompt(specialist, lang, spec?.instructions || '');
   const webWanted = specialist === 'research' || spec?.web === 'always' ? scope === 'general' && s.web_search !== false
     : spec?.web === 'never' ? false : useWeb && needsSearch(message, isTask ? specialist : mode);
+  // kept for the response payload only (clients no longer send a working toggle, but older cached UI might)
 
   // ---------------------------------------------------------------- Phase 4.1: local model in the browser
   // The browser talks to the user's own Ollama (localhost). The server only builds the same instructions,

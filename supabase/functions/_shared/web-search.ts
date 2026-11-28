@@ -18,13 +18,31 @@ const strip = (s: string) => String(s || '').replace(/<script[\s\S]*?<\/script>|
 const clip = (s: string, n: number) => (s.length > n ? s.slice(0, n - 1) + '…' : s);
 
 /** Heuristic: does the message need current / verifiable information? (used when the user enabled Internet) */
+/** URLs typed by the user ("посмотри сайт https://…", "что на этой странице") — fetched directly, not just searched for. */
+export function extractUrls(message: string): string[] {
+  const found = String(message || '').match(/https?:\/\/[^\s<>«»"'\)\]]+/g) || [];
+  return [...new Set(found.map((u) => u.replace(/[.,;:!?)\]]+$/, '')))].slice(0, 3);
+}
+
+const TRIVIAL = /^(привет|здравствуй\w*|добр(ый|ое|ро)[\s\S]*|спасибо\w*|благодарю|пожалуйста|ладно|ок|окей|хорошо|понял\w*|ясно|пока|до свидания|да|нет|ага|угу|hi|hello|hey|thanks|thank you|ok|okay|got it|sure|alright|no|yes)[.!,\s]*$/i;
+// "look at this site" / "find something" wording — these must always trigger search, whatever model answers the message.
+const SITE_OR_FIND = /(сайт|ссылк|страниц|почитай|прочитай|изучи|глянь|зайди|открой|проверь|загляни|скачай|посмотри|найди|поищи|погугли|узнай|разузнай|site|link|page|visit|open|check|look\s*(up|at)?|find|search|google|browse)/i;
+const INFO_WORD = /(новост|сегодня|вчера|сейчас|актуальн|последн|свеж|курс|цена|стоимост|погод|расписан|когда выйдет|вышел|релиз|версия|кто (сейчас|является)|сколько стоит|статистик|202[4-9]|news|today|yesterday|latest|current|price|cost|weather|release|version|who is|how much|schedule|stock|score|result)/i;
+const PURE_CREATIVE = /^(напиши|сочини|придумай|переведи|исправь|перефразируй|продолжи|отредактируй|укороти|перепиши|сократи|write|compose|translate|rewrite|fix|continue|edit|shorten|rephrase)(?=[\s.,!?:;]|$)/i;
+
+/** Should THIS message be backed by a real web lookup? Internet access itself is always on (no per-message
+ *  toggle) — this only decides whether a search/page-fetch is worth the round trip for THIS message, so a
+ *  "посмотри сайт …" or "найди …" request is never missed, while a plain "привет" or "напиши стих" is not
+ *  slowed down for nothing. A URL in the message always wins: the page is fetched directly, whatever is asked. */
 export function needsSearch(message: string, mode = 'chat'): boolean {
-  const s = String(message || '').toLowerCase();
+  const raw = String(message || '');
+  const s = raw.toLowerCase().trim();
   if (mode === 'research') return true;
-  if (s.length < 4) return false;
-  if (/^(напиши|сочини|придумай|переведи|исправь|перефразируй|write|compose|translate|rewrite|fix)\b/.test(s) && !/(новост|актуальн|сегодня|latest|news|current)/.test(s)) return false;
-  if (/(новост|сегодня|вчера|сейчас|актуальн|последн|свеж|курс|цена|стоимост|погод|расписан|когда выйдет|вышел|релиз|версия|кто (сейчас|является)|сколько стоит|статистик|202[4-9]|news|today|yesterday|latest|current|price|cost|weather|release|version|who is|how much|schedule|stock|score|result)/.test(s)) return true;
-  return /\?\s*$/.test(s) || /^(что|кто|где|когда|какой|какая|какие|сколько|почему|как|what|who|where|when|which|how|why|is|are|does|did)\b/.test(s);
+  if (extractUrls(raw).length) return true;
+  if (!s || s.length < 4 || TRIVIAL.test(s)) return false;
+  if (SITE_OR_FIND.test(s) || INFO_WORD.test(s)) return true;
+  if (PURE_CREATIVE.test(s)) return false;
+  return true;
 }
 
 /** Up to 3 search queries from the message (no model call — zero cost). */
@@ -120,7 +138,64 @@ const ENGINES: Record<string, EngineFn> = {
     const j = await getJson(`${host}/w/api.php?action=query&list=search&format=json&utf8=1&srlimit=${Math.min(n, 5)}&srsearch=${encodeURIComponent(q)}&origin=*`);
     return (j.query?.search || []).map((r: any) => ({ title: String(r.title || ''), url: `${host}/wiki/${encodeURIComponent(String(r.title || '').replace(/ /g, '_'))}`, snippet: strip(r.snippet || ''), date: r.timestamp || null, engine: 'wikipedia' }));
   },
+
+  // Dedicated, keyless, zero-budget current-weather lookup (Open-Meteo: free public API, no key, no rate-limit
+  // for normal use). Generic search engines are bad at this — DuckDuckGo is often blocked from server IPs and
+  // Wikipedia only has encyclopedic climate articles, not today's reading — so this gives the model real numbers
+  // instead of a vague "I don't have real-time data" answer.
+  async openmeteo(q, n, lang) {
+    const place = extractPlace(q); if (!place) return [];
+    // Russian questions name the place in the prepositional case ("в Москве"); Open-Meteo's geocoder indexes
+    // the nominative ("Москва"), so a couple of common-ending guesses are tried before giving up.
+    let g: any = null;
+    for (const cand of placeCandidates(place)) {
+      const geo = await getJson(`https://geocoding-api.open-meteo.com/v1/search?name=${encodeURIComponent(cand)}&count=1&language=${lang}&format=json`).catch(() => null);
+      g = geo?.results?.[0]; if (g) break;
+    }
+    if (!g) return [];
+    const wx = await getJson(`https://api.open-meteo.com/v1/forecast?latitude=${g.latitude}&longitude=${g.longitude}&current=temperature_2m,apparent_temperature,relative_humidity_2m,wind_speed_10m,weather_code&timezone=auto`);
+    const cur = wx.current; if (!cur) return [];
+    const name = [g.name, g.admin1, g.country].filter(Boolean).join(', ');
+    const desc = weatherCodeText(cur.weather_code, lang);
+    const text = lang === 'en'
+      ? `Current weather in ${name} (local time ${cur.time}): ${desc}, ${cur.temperature_2m}°C (feels like ${cur.apparent_temperature}°C), humidity ${cur.relative_humidity_2m}%, wind ${cur.wind_speed_10m} km/h. Source: Open-Meteo.`
+      : `Текущая погода в ${name} (местное время ${cur.time}): ${desc}, ${cur.temperature_2m}°C (ощущается как ${cur.apparent_temperature}°C), влажность ${cur.relative_humidity_2m}%, ветер ${cur.wind_speed_10m} км/ч. Источник: Open-Meteo.`;
+    return [{ title: (lang === 'en' ? 'Current weather: ' : 'Погода сейчас: ') + name, url: `https://open-meteo.com/en/docs#latitude=${g.latitude}&longitude=${g.longitude}`, snippet: text, content: text, date: String(cur.time || ''), engine: 'openmeteo' }];
+  },
 };
+
+/** A few nominative-case guesses for a Russian place name given in another grammatical case
+ *  ("Москве" -> "Москва"/"Москв", "Казани" -> "Казань"/"Казаня"). The original is always tried first. */
+export function placeCandidates(place: string): string[] {
+  const out = [place];
+  if (/е$/i.test(place) && place.length > 3) { out.push(place.slice(0, -1) + 'а'); out.push(place.slice(0, -1)); }
+  if (/и$/i.test(place) && place.length > 3) { out.push(place.slice(0, -1) + 'ь'); out.push(place.slice(0, -1) + 'я'); }
+  if (/ах$/i.test(place) && place.length > 4) { out.push(place.slice(0, -2) + 'ы'); out.push(place.slice(0, -2)); }
+  return [...new Set(out)].slice(0, 4);
+}
+
+/** Best-effort place name out of a free-text weather question ("погода в Казани" / "weather in Tokyo"). */
+export function extractPlace(q: string): string | null {
+  const s = String(q || '').trim();
+  let m = /(?:погод[а-я]*|температур[а-я]*)\s+(?:в|на|для)\s+([\p{L}][\p{L}\-\s]{1,39})/iu.exec(s)
+    || /weather\s+(?:in|at|for)\s+([a-zA-Z][a-zA-Z\-\s]{1,39})/i.exec(s);
+  if (!m) return null;
+  return m[1].replace(/[?!.,]+$/, '').replace(/\s+(сейчас|сегодня|завтра|прямо сейчас|now|today|tomorrow|right now)\s*$/i, '').trim() || null;
+}
+
+const WMO: Record<number, [string, string]> = {
+  0: ['ясно', 'clear sky'], 1: ['преим. ясно', 'mainly clear'], 2: ['переменная облачность', 'partly cloudy'], 3: ['облачно', 'overcast'],
+  45: ['туман', 'fog'], 48: ['туман с инеем', 'freezing fog'], 51: ['слабая морось', 'light drizzle'], 53: ['морось', 'drizzle'], 55: ['сильная морось', 'dense drizzle'],
+  61: ['небольшой дождь', 'slight rain'], 63: ['дождь', 'rain'], 65: ['сильный дождь', 'heavy rain'], 66: ['ледяной дождь', 'freezing rain'], 67: ['сильный ледяной дождь', 'heavy freezing rain'],
+  71: ['небольшой снег', 'slight snow'], 73: ['снег', 'snow'], 75: ['сильный снегопад', 'heavy snow'], 77: ['снежные зёрна', 'snow grains'],
+  80: ['небольшие ливни', 'rain showers'], 81: ['ливни', 'rain showers'], 82: ['сильные ливни', 'violent rain showers'],
+  85: ['небольшой снегопад', 'snow showers'], 86: ['сильный снегопад', 'heavy snow showers'],
+  95: ['гроза', 'thunderstorm'], 96: ['гроза с градом', 'thunderstorm with hail'], 99: ['сильная гроза с градом', 'thunderstorm with heavy hail'],
+};
+function weatherCodeText(code: number, lang: 'ru' | 'en'): string {
+  const pair = WMO[Number(code)]; if (!pair) return lang === 'en' ? 'n/a' : 'н/д';
+  return lang === 'en' ? pair[1] : pair[0];
+}
 export const ENGINE_IDS = Object.keys(ENGINES);
 
 /** Readable text of a public page (first ~6k characters), or '' on any problem. */
@@ -159,6 +234,23 @@ export async function webSearch(o: { message: string; engines: EngineCfg[]; lang
     if (seen.has(key)) return; seen.add(key);
     hits.push({ ...h, url, title: clip(strip(h.title), 160), snippet: clip(strip(h.snippet || ''), 400) });
   };
+
+  // ---- "посмотри сайт https://…" / "что на этой странице" — a URL the user actually gave is always read
+  // directly, regardless of which (if any) search engine is enabled, so this part of "look at a site" never
+  // depends on an admin switch or a provider key.
+  const directUrls = extractUrls(o.message);
+  if (directUrls.length) {
+    const texts = await Promise.all(directUrls.map((u) => fetchPage(u)));
+    let gotAny = false;
+    directUrls.forEach((u, i) => {
+      const txt = texts[i];
+      if (!txt) { errors.push({ engine: 'direct', code: 'fetch_failed', detail: u.slice(0, 160) }); return; }
+      add({ title: u.replace(/^https?:\/\//, ''), url: u, snippet: clip(txt, 300), engine: 'direct', content: txt });
+      gotAny = true;
+    });
+    if (gotAny) used.push('direct');
+  }
+
   for (const eng of usable) {
     if (hits.length >= n) break;
     const res = await Promise.allSettled(queries.map((q) => ENGINES[eng.id](q, n, o.lang)));
@@ -169,10 +261,13 @@ export async function webSearch(o: { message: string; engines: EngineCfg[]; lang
     }
     if (got) used.push(eng.id);
   }
-  const top = hits.slice(0, n);
+  // direct page fetches stay first (they are exactly what the user pointed at); engine results fill the rest
+  const direct = hits.filter((h) => h.engine === 'direct');
+  const rest = hits.filter((h) => h.engine !== 'direct');
+  const top = [...direct, ...rest].slice(0, Math.max(n, direct.length));
   const pages = Math.min(o.fetchPages ?? 3, top.length);
   if (pages > 0) {
-    const texts = await Promise.all(top.slice(0, pages).map((h) => (h.engine === 'wikipedia' ? Promise.resolve('') : fetchPage(h.url))));
+    const texts = await Promise.all(top.slice(0, pages).map((h) => (h.engine === 'wikipedia' || h.content ? Promise.resolve('') : fetchPage(h.url))));
     texts.forEach((txt, i) => { if (txt && txt.length > 200) top[i].content = txt; });
   }
   return { ok: top.length > 0, hits: top, queries, engines: used, errors };

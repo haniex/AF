@@ -41,8 +41,9 @@ const IC = {
   chip: I('<rect x="6" y="6" width="12" height="12" rx="2"/><path d="M9 2v3M15 2v3M9 19v3M15 19v3M2 9h3M2 15h3M19 9h3M19 15h3"/>'),
   globe: I('<circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c2.6 2.8 3.9 5.8 3.9 9s-1.3 6.2-3.9 9c-2.6-2.8-3.9-5.8-3.9-9S9.4 5.8 12 3Z"/>'),
 };
-const WEB_KEY = 'af.ai.web'; // per-device UI choice; the server still decides (admin switch, scope)
-const webPref = () => { try { return localStorage.getItem(WEB_KEY) !== '0'; } catch (_) { return true; } };
+// Internet access is a standing capability, not a per-message toggle: there is no on/off button, and no
+// per-device preference to read. The server decides whether a given scope can use it at all (admin switch,
+// studio-vs-general scope); this view only shows that state.
 
 
 let mode = 'chat';
@@ -55,7 +56,7 @@ export async function render(el, { params }) {
   let scope = 'general';
   let conversations = []; let messages = []; let busy = false; let blocked = null; let search = '';
   let scopeColumn = true; // false until migration 20261126000003 is applied
-  let web = webPref(); let webAdmin = true; // webAdmin: server-side switch (ai_settings.web_search)
+  const web = true; let webAdmin = true; // webAdmin: server-side switch (ai_settings.web_search); web itself is always on
   // Phase 4.1: where answers come from (account setting ai_user_settings + this device's local model)
   let aiRouting = { routing: 'auto', allow_fallback: true };
   const uidMe = auth.user.id;
@@ -101,7 +102,7 @@ export async function render(el, { params }) {
             <button type="button" class="ax-ctx" data-ctx></button>
             <button type="button" class="ax-pick" data-model aria-haspopup="dialog" title="${t('ax5.pickModel')}"></button>
             <button type="button" class="ax-pick ax-pick--lvl" data-level aria-haspopup="menu" title="${t('ax5.level')}"></button>
-            <button type="button" class="ax-web" data-web aria-pressed="false">${raw(IC.globe)}<span>${t('ax.web')}</span></button>
+            <span class="ax-web ax-web--status" data-web hidden>${raw(IC.globe)}<span></span></span>
             <span class="ax-grow"></span>
             <button type="button" class="ax-send ax-stop" data-stop hidden aria-label="${t('ax5.stop')}" title="${t('ax5.stop')}">${AX5_ICONS.stop}</button>
             <button type="submit" class="ax-send" aria-label="${t('common.send')}">${icon('send')}</button>
@@ -157,13 +158,14 @@ export async function render(el, { params }) {
     ctx.disabled = locked;
     paintWeb();
   }
+  // Internet is always on; this just shows WHY it isn't available right now (admin switch or AF-only scope) —
+  // there is nothing to click, so the badge stays hidden the rest of the time.
   function paintWeb() {
     const b = $('[data-web]', el); if (!b) return;
     const allowed = webAdmin && effectiveScope(mode, scope) === 'general';
-    const on = allowed && web;
-    b.classList.toggle('is-on', on); b.setAttribute('aria-pressed', String(on)); b.disabled = !allowed;
-    b.title = !webAdmin ? t('ax.webOffAdmin') : !allowed ? t('ax.webAfOnly') : on ? t('ax.webOnHint') : t('ax.webOffHint');
-    const d = $('[data-disclaimer]', el); if (d) d.textContent = t(on ? 'ax.disclaimerWeb' : 'ax.disclaimer');
+    b.hidden = allowed;
+    if (!allowed) { const label = $('span', b); if (label) label.textContent = !webAdmin ? t('ax.webOffAdmin') : t('ax.webAfOnly'); }
+    const d = $('[data-disclaimer]', el); if (d) d.textContent = t(allowed ? 'ax.disclaimerWeb' : 'ax.disclaimer');
   }
   async function setScope(next) {
     if (!SCOPES.includes(next) || next === scope || AF_ONLY.includes(mode)) return;
@@ -230,10 +232,6 @@ export async function render(el, { params }) {
     toast(t('ax5.stopped'), 'info', 5000);
   });
 
-  $('[data-web]', el).addEventListener('click', () => {
-    web = !web; try { localStorage.setItem(WEB_KEY, web ? '1' : '0'); } catch (_) { /* noop */ }
-    paintWeb(); toast(t(web ? 'ax.webOn' : 'ax.webOff'), 'info', 1800);
-  });
 
   // ---------------------------------------------------------------- window "traffic lights"
   const onFullKey = (e) => { if (e.key === 'Escape' && document.body.classList.contains('ax-full') && menu.hidden && !document.querySelector('.af-modal')) setFull(false); };

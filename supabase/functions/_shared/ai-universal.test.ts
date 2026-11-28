@@ -61,6 +61,16 @@ Deno.test('web search helpers: need detection, queries, SSRF guard, sources bloc
   assertEquals(needsSearch('Какой курс доллара сегодня?'), true);
   assertEquals(needsSearch('Напиши стихотворение про осень'), false);
   assertEquals(needsSearch('anything', 'research'), true);
+  // Internet is a standing capability, not a per-message opt-in: anything that isn't trivial chatter or pure
+  // creative writing defaults to a real lookup, so "посмотри сайт …" / "найди …" are never missed.
+  assertEquals(needsSearch('Привет!'), false, 'greeting stays trivial');
+  assertEquals(needsSearch('Спасибо!'), false, 'thanks stays trivial');
+  assertEquals(needsSearch('Расскажи про тебя'), true, 'default is on, not just keyword-gated');
+  assertEquals(needsSearch('глянь сайт https://example.com и скажи что там'), true, 'explicit site request');
+  assertEquals(needsSearch('найди информацию про атомные часы'), true, 'explicit find request');
+  assertEquals(extractUrls('посмотри https://example.com/path?q=1 и ещё https://two.com.')[0], 'https://example.com/path?q=1');
+  assertEquals(extractUrls('посмотри https://two.com.')[0], 'https://two.com', 'trailing dot stripped');
+  assertEquals(extractUrls('без ссылок тут'), []);
   assertEquals(planQueries('Расскажи пожалуйста последние новости про SpaceX').length >= 1, true);
   for (const bad of ['http://127.0.0.1/x', 'http://localhost:8080', 'https://10.0.0.5/a', 'http://metadata.google.internal/', 'https://user:pw@example.com', 'file:///etc/passwd', 'https://intranet/x'])
     assertEquals(safePublicUrl(bad), null, bad);
@@ -85,8 +95,18 @@ Deno.test('specialists: JSON extraction and validation catch broken output', () 
 Deno.test('catalog: OpenRouter real catalog quirks (aliases, batch-only, routers, efforts)', () => {
   assertEquals(fromOpenRouter({ id: 'openai/gpt-x:batch', endpoints: ['/api/v1/batches'], pricing: { prompt: '0', completion: '0' } }), null);
   assertEquals(fromOpenRouter({ id: '~anthropic/claude-latest' }), null);
-  assertEquals(fromOpenRouter({ id: 'openrouter/auto', pricing: { prompt: '-1', completion: '-1' }, supported_parameters: ['reasoning'] })!.cost_class, 'unknown');
-  const m = fromOpenRouter({ id: 'x/y', pricing: { prompt: '0.000001', completion: '0.000002' }, supported_parameters: ['reasoning', 'tools'], reasoning: { supported_efforts: ['none', 'low', 'medium', 'high', 'xhigh'] } })!;
-  assertEquals([m.cost_class, m.price_in], ['paid', 1]);
+  const auto = fromOpenRouter({ id: 'openrouter/auto', pricing: { prompt: '-1', completion: '-1' }, supported_parameters: ['reasoning'] });
+  assertEquals(auto?.cost_class, 'unknown');
+  const m = fromOpenRouter({ id: 'x/y', pricing: { prompt: '0.000001', completion: '0.000002' }, supported_parameters: ['reasoning', 'tools'], reasoning: { supported_efforts: ['none', 'low', 'medium', 'high', 'xhigh'] } });
+  assertEquals([m?.cost_class, m?.price_in], ['paid', 1]);
   assertEquals([reasoningFor(m, 'low', 'openai').applied, reasoningFor(m, 'normal', 'openai').applied, reasoningFor(m, 'max', 'openai').applied], ['low', 'low', 'xhigh']);
+});
+
+Deno.test('web-search: weather place extraction and Russian case guessing', () => {
+  assertEquals(extractPlace('Погода в Москве сегодня?'), 'Москве');
+  assertEquals(extractPlace('weather in Tokyo right now'), 'Tokyo');
+  assertEquals(extractPlace('привет, как дела'), null);
+  assertEquals(placeCandidates('Москве').includes('Москва'), true);
+  assertEquals(placeCandidates('Казани').includes('Казань'), true);
+  assertEquals(placeCandidates('Tokyo'), ['Tokyo']);
 });
