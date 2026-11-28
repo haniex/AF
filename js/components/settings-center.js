@@ -134,6 +134,7 @@ const SECTIONS = {
     const a = getPreferences().ai;
     return html`
       <div class="sc-usage" data-usage-full></div>
+      <a class="sc-link-row" href="#/ai-settings" data-sc-close-go>${icon('ai')}<span><b>${t('ax4.settingsLink')}</b><small>${t('ax4.settingsLinkHint')}</small></span>${icon('arrowR')}</a>
       <p class="sc-foot-note">${icon('lock')}<span>${t('sc.limitsByAdmin')}</span>${auth.isAdmin ? html` <a class="af-link" href="admin.html">${t('sc.openAdminAi')}</a>` : ''}</p>
       ${group(t('sc.g.aiPersonal'), html`
         ${row('ai.style', seg(k('ai', 'response_style'), a.response_style, opt('sc.style', SPEC.ai.response_style), lbl('ai.style')))}
@@ -326,6 +327,7 @@ function build(startCat, startFocus) {
     $('[data-sc-reset]', wrap).hidden = !PREF_CATS.includes(cat);
     $('[data-sc-reload]', content)?.addEventListener('click', async () => { setStatus('saving', t('common.loading')); await loadPreferences(auth.user.id); setStatus(preferencesState().error ? 'error' : 'idle', preferencesState().error ? t('sc.err.load') : ''); paintSection(); paintNav(); });
     bindGeneric(content); bindSpecial(content);
+    $$('[data-sc-close-go]', content).forEach((x) => x.addEventListener('click', () => closeSettingsCenter()));
     sessionStorage.setItem(CAT_KEY, cat);
   }
 

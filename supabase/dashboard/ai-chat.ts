@@ -121,6 +121,259 @@ export function telegramMode(count: number, burst: number): TgMode {
   return count <= burst ? 'send' : count === burst + 1 ? 'pause_notice' : 'throttled';
 }
 
+// ===== _shared/ai-router.ts =====
+// AF STUDIO Phase 4.1 — central AI router (pure functions, no network; unit-tested with `deno test`).
+// One place decides which provider and model answer a request. Mirrored for the browser-side local decision
+// in js/core/ai-router.js (classify()).
+//
+// Cost rules enforced here:
+//  • a paid platform provider is never used as a fallback — only as the first choice of the routing rules;
+//  • the user's own keys (BYOK, the user pays) are used in automatic mode only when the user allowed it;
+//  • a provider in cooldown (rate limit / exhausted quota reported by the provider) is skipped;
+//  • requests that need images are never routed to a text-only model (no silent downgrade).
+
+export type Tier = 'simple' | 'medium' | 'complex';
+export const TIERS: Tier[] = ['simple', 'medium', 'complex'];
+export type RouteSource = 'platform' | 'byok';
+export interface ModelCfg { id: string; enabled?: boolean; tiers?: Tier[]; vision?: boolean; web?: boolean; ctx?: number; price_in?: number | null; price_out?: number | null }
+export interface ProviderCfg {
+  id: string; label?: string; kind: 'gemini' | 'openai'; enabled: boolean; paid: boolean; priority: number;
+  models: ModelCfg[]; allow_byok: boolean; monthly_budget_usd?: number; available: boolean; // available = server has the key / URL
+}
+export interface StatusRow { provider: string; cooldown_until?: string | null }
+export interface UserKey { provider: string; model?: string | null; status: string }
+export interface Plan { id: string; daily_requests: number; allow_paid: boolean; allow_byok: boolean; max_tier: Tier }
+export interface UserCfg { routing: 'auto' | 'local' | 'platform' | 'byok'; preferred_provider?: string | null; preferred_model?: string | null; allow_fallback: boolean; byok_in_auto: boolean }
+export interface Routing { rules: Partial<Record<Tier, string[]>>; allow_fallback: boolean; simple_max_chars: number; complex_min_chars: number }
+export interface Candidate { source: RouteSource; provider: string; kind: 'gemini' | 'openai'; model: string; paid: boolean; web: boolean; vision: boolean; price_in: number | null; price_out: number | null }
+export interface RouteResult { tier: Tier; requested: Tier; downgraded: boolean; candidates: Candidate[]; blocked: string[] }
+
+const rank = (t: Tier) => TIERS.indexOf(t);
+const HEAVY_TYPES = ['code', 'html_component', 'document', 'plan', 'table', 'video_script'];
+
+/** Task complexity from what the request asks for (mirrored in js/core/ai-router.js). */
+export function classify(o: { mode: string; outputType?: string | null; message: string; historyChars?: number; images?: number; web?: boolean },
+  r: Pick<Routing, 'simple_max_chars' | 'complex_min_chars'> = { simple_max_chars: 280, complex_min_chars: 1800 }): Tier {
+  const len = String(o.message || '').length; const hist = o.historyChars || 0;
+  if ((o.images || 0) > 0 || ['brief', 'estimate', 'moodboard'].includes(o.mode)) return 'complex';
+  if (o.mode === 'create' && HEAVY_TYPES.includes(String(o.outputType))) return 'complex';
+  if (len >= r.complex_min_chars || hist > 16000) return 'complex';
+  if (o.mode === 'builder_hint') return 'simple';
+  if (o.mode === 'chat' && !o.web && len <= r.simple_max_chars && hist <= 4000) return 'simple';
+  return 'medium';
+}
+
+/** Best enabled model of a provider for the tier (exact tier first, then the next stronger one). */
+export function pickModel(p: Pick<ProviderCfg, 'models'>, tier: Tier, need: { vision?: boolean; chars?: number } = {}): ModelCfg | null {
+  const ok = (m: ModelCfg) => m && m.id && m.enabled !== false && (!need.vision || m.vision === true) && (!m.ctx || !need.chars || m.ctx * 3 >= need.chars);
+  const models = (p.models || []).filter(ok);
+  const has = (m: ModelCfg, t: Tier) => !m.tiers || !m.tiers.length || m.tiers.includes(t);
+  for (const t of TIERS.slice(rank(tier))) { const m = models.find((x) => has(x, t)); if (m) return m; }
+  return models[0] || null;
+}
+
+const cooling = (st: StatusRow[], id: string, now: number) => { const s = st.find((x) => x.provider === id); return !!s?.cooldown_until && Date.parse(s.cooldown_until) > now; };
+
+export function planRoute(o: {
+  tier: Tier; needs: { vision?: boolean; web?: boolean; chars?: number };
+  providers: ProviderCfg[]; statuses?: StatusRow[]; keys?: UserKey[]; plan: Plan; user: UserCfg; routing: Routing; now?: number;
+  platformBlocked?: boolean; // daily platform allowance already used up
+}): RouteResult {
+  const now = o.now ?? Date.now(); const st = o.statuses || []; const blocked: string[] = [];
+  const requested = o.tier;
+  const tier: Tier = rank(o.tier) > rank(o.plan.max_tier) ? o.plan.max_tier : o.tier;
+  const byId = new Map(o.providers.map((p) => [p.id, p]));
+  const order = [...new Set([...(o.routing.rules?.[tier] || []).filter((id) => id !== 'local'),
+    ...[...o.providers].sort((a, b) => a.priority - b.priority).map((p) => p.id)])];
+
+  const platform: Candidate[] = [];
+  if (o.user.routing !== 'byok') {
+    for (const id of order) {
+      const p = byId.get(id); if (!p) continue;
+      if (!p.enabled) continue;
+      if (!p.available) { blocked.push(id + ':no_key'); continue; }
+      if (p.paid && !o.plan.allow_paid) { blocked.push(id + ':plan'); continue; }
+      if (p.paid && !(Number(p.monthly_budget_usd) > 0)) { blocked.push(id + ':no_budget'); continue; }
+      if (cooling(st, id, now)) { blocked.push(id + ':cooldown'); continue; }
+      if (o.platformBlocked) { blocked.push(id + ':daily_limit'); continue; }
+      const m = pickModel(p, tier, o.needs);
+      if (!m) { blocked.push(id + (o.needs.vision ? ':no_vision' : ':no_model')); continue; }
+      platform.push({ source: 'platform', provider: id, kind: p.kind, model: m.id, paid: p.paid, web: p.kind === 'gemini' && m.web !== false, vision: !!m.vision, price_in: m.price_in ?? null, price_out: m.price_out ?? null });
+    }
+  }
+  const byok: Candidate[] = [];
+  const useByok = o.plan.allow_byok && (o.user.routing === 'byok' || (o.user.routing === 'auto' && o.user.byok_in_auto));
+  if (useByok) {
+    for (const k of o.keys || []) {
+      const p = byId.get(k.provider);
+      if (!p || !p.allow_byok || k.status !== 'ok') continue;
+      const m: ModelCfg | null = k.model ? { id: k.model } : pickModel(p, tier, o.needs);
+      if (!m) { blocked.push('byok:' + k.provider + ':no_model'); continue; }
+      const vision = p.kind === 'gemini' || !!(p.models || []).find((x) => x.id === m.id)?.vision;
+      if (o.needs.vision && !vision) { blocked.push('byok:' + k.provider + ':no_vision'); continue; }
+      byok.push({ source: 'byok', provider: k.provider, kind: p.kind, model: m.id, paid: false, web: p.kind === 'gemini', vision, price_in: null, price_out: null });
+    }
+  }
+
+  // free platform first, then the user's keys, paid platform only as the very first choice
+  const free = platform.filter((c) => !c.paid); const paid = platform.filter((c) => c.paid);
+  const paidFirst = paid.length > 0 && (!free.length || order.indexOf(paid[0].provider) < order.indexOf(free[0].provider));
+  let list: Candidate[] = o.user.routing === 'byok' ? byok
+    : o.user.routing === 'platform' ? [...(paidFirst ? [paid[0]] : []), ...free]
+    : [...(paidFirst ? [paid[0]] : []), ...free, ...byok];
+
+  // the user's preferred provider / model goes first (if it is eligible at all)
+  if (o.user.preferred_provider) {
+    const i = list.findIndex((c) => c.provider === o.user.preferred_provider && (!o.user.preferred_model || c.model === o.user.preferred_model));
+    const j = i >= 0 ? i : list.findIndex((c) => c.provider === o.user.preferred_provider);
+    if (j > 0) list = [list[j], ...list.slice(0, j), ...list.slice(j + 1)];
+    if (j >= 0 && o.user.preferred_model && list[0].model !== o.user.preferred_model) {
+      const p = byId.get(list[0].provider); const m = (p?.models || []).find((x) => x.id === o.user.preferred_model && x.enabled !== false);
+      if (m && (!o.needs.vision || m.vision)) list[0] = { ...list[0], model: m.id, vision: !!m.vision, price_in: m.price_in ?? null, price_out: m.price_out ?? null };
+    }
+  } else if (o.needs.web) {
+    const i = list.findIndex((c) => c.web && !c.paid);
+    if (i > 0) list = [list[i], ...list.slice(0, i), ...list.slice(i + 1)];
+  }
+  // no automatic paid fallback: a paid candidate may only be the first one
+  list = list.filter((c, i) => !c.paid || i === 0);
+  if (!(o.routing.allow_fallback && o.user.allow_fallback)) list = list.slice(0, 1);
+  return { tier, requested, downgraded: tier !== requested, candidates: list.slice(0, 4), blocked };
+}
+
+/** Cost estimate in USD from configured prices (USD per 1M tokens). null = unknown. */
+export function estimateCost(c: Pick<Candidate, 'price_in' | 'price_out'>, tokensIn: number, tokensOut: number): number | null {
+  if (c.price_in == null && c.price_out == null) return null;
+  return Math.round((((c.price_in || 0) * tokensIn + (c.price_out || 0) * tokensOut) / 1e6) * 1e6) / 1e6;
+}
+/** Upper bound reserved BEFORE a paid call (input estimate from characters, output = max tokens). */
+export function reserveAmount(c: Pick<Candidate, 'price_in' | 'price_out'>, inputChars: number, maxTokens: number): number {
+  return estimateCost(c, Math.ceil(inputChars / 3), maxTokens) ?? 0;
+}
+/** Cooldown after a provider error: provider's retry-after, end of the UTC day for an exhausted quota, else 60 s. */
+export function cooldownUntil(code: string, retryAfterSec: number | null, now = Date.now()): string | null {
+  if (code === 'provider_quota') { const d = new Date(now); return new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate() + 1)).toISOString(); }
+  if (code === 'provider_busy') return new Date(now + Math.min(Math.max(retryAfterSec || 60, 5), 3600) * 1000).toISOString();
+  if (code === 'provider_auth') return new Date(now + 3600_000).toISOString();
+  return null;
+}
+
+// ===== _shared/ai-providers.ts =====
+// AF STUDIO Phase 4.1 — provider adapters + BYOK encryption (Deno, server only).
+// One interface for every cloud provider: OpenAI-compatible chat completions (Groq, OpenRouter, OpenAI,
+// self-hosted Ollama /v1) and Google Gemini (generateContent, kept in ai-chat/index.ts because of web search).
+// Keys are passed in per call and never logged; error details are masked.
+
+export interface ChatMsg { role: 'system' | 'user' | 'assistant'; content: string }
+export interface CallResult {
+  ok: boolean; reply: string; truncated: boolean; tokensIn: number; tokensOut: number;
+  code?: string; status?: number; detail?: string; retryAfter?: number | null;
+  remainingRequests?: number | null; remainingTokens?: number | null;
+}
+
+/** Masks anything that looks like a key in provider error text. */
+export function maskSecrets(s: string): string {
+  return String(s || '').replace(/(sk|gsk|sk-or|AIza)[\w-]{10,}/g, '***').replace(/Bearer\s+[\w.-]+/gi, 'Bearer ***').slice(0, 200);
+}
+/** Maps an HTTP failure of a provider to an AF error code. */
+export function errorCode(status: number, body: string): string {
+  if (status === 401 || status === 403) return 'provider_auth';
+  if (status === 404) return 'provider_model';
+  if (status === 402) return 'provider_quota';
+  if (status === 429) return /quota|billing|exceeded|insufficient|credits|per day|PerDay|daily/i.test(body) ? 'provider_quota' : 'provider_busy';
+  if (status === 408 || status === 504) return 'provider_timeout';
+  if (status === 413 || /context|too long|maximum context/i.test(body)) return 'provider_context';
+  return 'provider_error';
+}
+const num = (v: string | null) => (v != null && v !== '' && Number.isFinite(Number(v)) ? Number(v) : null);
+function retryAfterSec(h: Headers): number | null {
+  const ra = h.get('retry-after'); if (ra && Number.isFinite(Number(ra))) return Number(ra);
+  const r = h.get('x-ratelimit-reset-requests') || h.get('x-ratelimit-reset-tokens') || '';
+  const m = /^(?:(\d+)m)?(?:([\d.]+)s)?$/.exec(r); if (m && (m[1] || m[2])) return Math.ceil(Number(m[1] || 0) * 60 + Number(m[2] || 0));
+  return null;
+}
+function shortReason(body: string): string {
+  try { const j = JSON.parse(body); const e = j?.error ?? j; return maskSecrets(String(e?.message ?? e?.code ?? e?.type ?? body)); } catch { return maskSecrets(body); }
+}
+
+/** OpenAI-compatible chat completion (non-streaming). */
+export async function callOpenAI(o: { baseUrl: string; key?: string; model: string; messages: ChatMsg[]; temperature: number; maxTokens: number; timeoutMs?: number; headers?: Record<string, string> }): Promise<CallResult> {
+  const ctrl = new AbortController(); const timer = setTimeout(() => ctrl.abort(), o.timeoutMs ?? 60_000);
+  try {
+    const res = await fetch(o.baseUrl.replace(/\/$/, '') + '/chat/completions', {
+      method: 'POST', signal: ctrl.signal,
+      headers: { 'Content-Type': 'application/json', ...(o.key ? { Authorization: 'Bearer ' + o.key } : {}), ...(o.headers || {}) },
+      body: JSON.stringify({ model: o.model, messages: o.messages, temperature: o.temperature, max_tokens: o.maxTokens, stream: false }),
+    });
+    const remainingRequests = num(res.headers.get('x-ratelimit-remaining-requests'));
+    const remainingTokens = num(res.headers.get('x-ratelimit-remaining-tokens'));
+    if (!res.ok) {
+      const txt = (await res.text()).slice(0, 1000);
+      return { ok: false, reply: '', truncated: false, tokensIn: 0, tokensOut: 0, code: errorCode(res.status, txt), status: res.status, detail: shortReason(txt), retryAfter: retryAfterSec(res.headers), remainingRequests, remainingTokens };
+    }
+    const data = await res.json();
+    const ch = data?.choices?.[0];
+    const reply = String(ch?.message?.content ?? '').replace(/^<think>[\s\S]*?<\/think>\s*/, '').trim();
+    return { ok: true, reply, truncated: ch?.finish_reason === 'length', tokensIn: Number(data?.usage?.prompt_tokens) || 0, tokensOut: Number(data?.usage?.completion_tokens) || 0, remainingRequests, remainingTokens };
+  } catch (e) {
+    return { ok: false, reply: '', truncated: false, tokensIn: 0, tokensOut: 0, code: (e as Error)?.name === 'AbortError' ? 'provider_timeout' : 'provider_network', detail: maskSecrets(String((e as Error)?.message || e)) };
+  } finally { clearTimeout(timer); }
+}
+
+/** Model discovery: GET /models (OpenAI-compatible) or Gemini models.list. Returns ids. */
+export async function listModels(kind: 'gemini' | 'openai', baseUrl: string | null, key: string, timeoutMs = 12_000): Promise<{ ok: boolean; models: { id: string; ctx?: number; vision?: boolean }[]; code?: string; status?: number; detail?: string }> {
+  const ctrl = new AbortController(); const timer = setTimeout(() => ctrl.abort(), timeoutMs);
+  try {
+    const url = kind === 'gemini' ? 'https://generativelanguage.googleapis.com/v1beta/models?pageSize=200' : (baseUrl || '').replace(/\/$/, '') + '/models';
+    const res = await fetch(url, { signal: ctrl.signal, headers: kind === 'gemini' ? { 'x-goog-api-key': key } : (key ? { Authorization: 'Bearer ' + key } : {}) });
+    const txt = await res.text();
+    if (!res.ok) return { ok: false, models: [], code: errorCode(res.status, txt), status: res.status, detail: shortReason(txt) };
+    const j = JSON.parse(txt);
+    const models = kind === 'gemini'
+      ? (j.models || []).filter((m: { supportedGenerationMethods?: string[] }) => (m.supportedGenerationMethods || []).includes('generateContent'))
+        .map((m: { name: string; inputTokenLimit?: number }) => ({ id: String(m.name).replace(/^models\//, ''), ctx: m.inputTokenLimit, vision: true }))
+      : (j.data || j.models || []).map((m: { id?: string; name?: string; context_length?: number; context_window?: number; architecture?: { input_modalities?: string[] } }) => ({
+          id: String(m.id || m.name || ''), ctx: m.context_length || m.context_window, vision: (m.architecture?.input_modalities || []).includes('image') || undefined,
+        })).filter((m: { id: string }) => m.id && !/whisper|tts|embed|guard|moderation|dall-e|audio|image-gen|transcri/i.test(m.id));
+    return { ok: true, models: models.slice(0, 300) };
+  } catch (e) {
+    return { ok: false, models: [], code: (e as Error)?.name === 'AbortError' ? 'provider_timeout' : 'provider_network', detail: maskSecrets(String((e as Error)?.message || e)) };
+  } finally { clearTimeout(timer); }
+}
+
+// ---------------------------------------------------------------- BYOK encryption (AES-GCM 256)
+const enc = new TextEncoder(); const dec = new TextDecoder();
+const b64 = (u: Uint8Array) => { let s = ''; for (const c of u) s += String.fromCharCode(c); return btoa(s); };
+const unb64 = (s: string) => Uint8Array.from(atob(s), (c) => c.charCodeAt(0));
+async function aesKey(secret: string): Promise<CryptoKey> {
+  const raw = await crypto.subtle.digest('SHA-256', enc.encode('af-byok-v1:' + secret));
+  return crypto.subtle.importKey('raw', raw, 'AES-GCM', false, ['encrypt', 'decrypt']);
+}
+/** The secret must be set in Edge Function secrets (AF_BYOK_SECRET, ≥ 32 characters). */
+export const byokSecret = (): string | null => { const s = Deno.env.get('AF_BYOK_SECRET') || ''; return s.length >= 32 ? s : null; };
+/** aad binds a ciphertext to its owner and provider: a row copied to another user cannot be decrypted. */
+export async function encryptKey(plain: string, aad: string, secret: string): Promise<{ ciphertext: string; iv: string }> {
+  const iv = crypto.getRandomValues(new Uint8Array(12));
+  const ct = await crypto.subtle.encrypt({ name: 'AES-GCM', iv, additionalData: enc.encode(aad) }, await aesKey(secret), enc.encode(plain));
+  return { ciphertext: b64(new Uint8Array(ct)), iv: b64(iv) };
+}
+export async function decryptKey(ciphertext: string, iv: string, aad: string, secret: string): Promise<string | null> {
+  try {
+    const pt = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: unb64(iv), additionalData: enc.encode(aad) }, await aesKey(secret), unb64(ciphertext));
+    return dec.decode(pt);
+  } catch { return null; }
+}
+/** Basic shape check of a pasted key (no network). */
+export function keyLooksValid(provider: string, key: string): boolean {
+  const k = String(key || '').trim();
+  if (k.length < 20 || k.length > 300 || /\s/.test(k)) return false;
+  if (provider === 'gemini') return /^AIza[\w-]{30,}$/.test(k);
+  if (provider === 'groq') return /^gsk_[\w]{20,}$/.test(k);
+  if (provider === 'openrouter') return /^sk-or-[\w-]{20,}$/.test(k);
+  if (provider === 'openai') return /^sk-[\w-]{20,}$/.test(k);
+  return true;
+}
+
 // ===== ai-chat/index.ts =====
 // AF AI 3.2 — universal creative assistant + web search (Grounding with Google Search) + AF STUDIO specialization.
 // One chat, one history, one quota system, one Gemini integration.
@@ -142,7 +395,14 @@ type Mode = 'chat' | 'create' | 'brief' | 'estimate' | 'builder_hint' | 'moodboa
 type Scope = 'general' | 'af_studio';
 type OutputType = 'text' | 'social_post' | 'video_script' | 'email' | 'document' | 'plan' | 'table' | 'code' | 'html_component' | 'image_prompt' | 'other';
 interface Body {
-  action?: 'send' | 'handoff' | 'usage';
+  // Phase 4.1: prepare / store_local — local Ollama in the browser; providers / key_* — AI settings; admin_* — AF Admin
+  action?: 'send' | 'handoff' | 'usage' | 'prepare' | 'store_local' | 'providers' | 'key_save' | 'key_model' | 'key_test' | 'key_delete' | 'admin_status' | 'admin_models' | 'admin_test';
+  reply?: string;
+  model?: string;
+  provider?: string;
+  key?: string;
+  tokens_in?: number;
+  tokens_out?: number;
   conversation_id?: string;
   message?: string;
   mode?: Mode;
@@ -185,7 +445,7 @@ const MAX_OUTPUT_TOKENS = 4096; // hard server ceiling, never taken from the cli
 const MISSING_FN = (e: { code?: string; message?: string } | null) =>
   !!e && (e.code === 'PGRST202' || e.code === '42883' || /could not find the function|does not exist/i.test(e.message ?? ''));
 const MISSING_COL = (e: { code?: string; message?: string } | null) =>
-  !!e && (e.code === '42703' || e.code === 'PGRST204' || /column .*(scope|sources)|(scope|sources).* column/i.test(e.message ?? ''));
+  !!e && (e.code === '42703' || e.code === 'PGRST204' || /column .*(scope|sources|provider|model)|(scope|sources|provider|model).* column/i.test(e.message ?? ''));
 
 const todayUtc = () => new Date().toISOString().slice(0, 10);
 const nextUtcMidnight = (now = new Date()) =>
@@ -452,9 +712,16 @@ async function handle(req: Request): Promise<Response> {
     settings = ins.data;
   }
   const s = settings as Settings;
+  // Phase 4.1: plan limits, providers, routing, the user's keys and settings (legacy defaults before the migration)
+  const cfg = await loadAiConfig(db, uid, s);
+  s.daily_limit = cfg.plan.daily_requests; s.per_minute_limit = cfg.plan.per_minute;
 
   if (body.action === 'usage') return json(req, await usageSnapshot(db, uid, s));
-  if (!s.enabled) return json(req, { error: 'ai_disabled', quota: await usageSnapshot(db, uid, s) }, 503);
+  if (body.action && ['providers', 'key_save', 'key_model', 'key_test', 'key_delete', 'admin_status', 'admin_models', 'admin_test'].includes(body.action)) {
+    return json(req, ...(await settingsAction(db, uid, body, cfg, s)));
+  }
+  // the master switch stops cloud requests; answers of the user's own local model cost nothing and stay available
+  if (!s.enabled && body.action !== 'prepare' && body.action !== 'store_local') return json(req, { error: 'ai_disabled', quota: await usageSnapshot(db, uid, s) }, 503);
 
   // ---------------------------------------------------------------- handoff (Phase 1A: server-side limits)
   // The thread and the first message are created WITH THE USER'S JWT, so the existing DB triggers
@@ -516,8 +783,11 @@ async function handle(req: Request): Promise<Response> {
   if (!message) return json(req, { error: 'empty_message' }, 400);
   if (message.length > s.max_input_chars) return json(req, { error: 'too_long', limit: s.max_input_chars }, 400);
   const ctxStr = body.context ? JSON.stringify(body.context).slice(0, 12_000) : '';
-  const key = Deno.env.get('GEMINI_API_KEY');
-  if (!key) return json(req, { error: 'ai_not_configured' }, 503);
+  const isPrepare = body.action === 'prepare';   // the browser will ask a local model (nothing is charged)
+  const isLocal = body.action === 'store_local'; // the browser got the answer from a local model → store it
+  const localReply = isLocal ? String(body.reply ?? '').trim().slice(0, 60_000) : '';
+  const localModel = isLocal ? String(body.model ?? '').replace(/[^\w.:\-/]/g, '').slice(0, 120) : '';
+  if (isLocal && (!localReply || !localModel)) return json(req, { error: 'bad_request' }, 400);
 
   const prefs = await loadAiPrefs(db, uid);
   const ephemeral = EPHEMERAL.includes(mode) || !prefs.save_history;
@@ -564,7 +834,7 @@ async function handle(req: Request): Promise<Response> {
       it.type === 'color' ? `color ${it.value}` : it.type === 'note' ? `note: "${String(it.text ?? '').slice(0, 300)}"`
         : it.type === 'material' ? `material: ${it.value}` : it.type === 'image' ? 'image' : '').filter(Boolean).join('; ');
     userParts.push({ text: `Moodboard "${board.title}": ${desc}` });
-    if (prefs.moodboard_images) {
+    if (prefs.moodboard_images && !isPrepare && !isLocal) {
       const imgs = items.filter((i: Record<string, string>) => i.type === 'image' && typeof i.path === 'string' && i.path.startsWith(`${uid}/`)).slice(0, 4);
       for (const it of imgs) {
         const { data: blob } = await db.storage.from('project-files').download(it.path);
@@ -576,35 +846,6 @@ async function handle(req: Request): Promise<Response> {
       }
     }
   }
-
-  // ---------------------------------------------------------------- quotas (every mode, server-side only)
-  let minute: Minute | null = null;
-  // Phase 1A: the browser sends one request_id per user action and reuses it when it retries after a network
-  // error. The id is recorded by ai_rate_consume; a second request with the same id is not answered (and not
-  // charged) again — the client reloads the conversation instead. No new table: ai_request_events.request_id.
-  const requestId = typeof body.request_id === 'string' && UUID.test(body.request_id) ? body.request_id : crypto.randomUUID();
-  if (body.request_id === requestId) {
-    // checked BEFORE anything is charged: a retry of a request that already reached the server is not answered twice
-    const { count, error: dErr } = await db.from('ai_request_events').select('id', { count: 'exact', head: true }).eq('user_id', uid).eq('request_id', requestId);
-    if (!dErr && (count ?? 0) > 0) return json(req, { error: 'duplicate_request', conversation_id: body.conversation_id ?? null, quota: await usageSnapshot(db, uid, s) }, 409);
-  }
-  const rate = await db.rpc('ai_rate_consume', { p_user: uid, p_limit: s.per_minute_limit, p_request: requestId });
-  if (rate.error) {
-    if (!MISSING_FN(rate.error)) { console.error('ai_rate_consume_failed', rate.error.message); return json(req, { error: 'server_config', detail: rate.error.message?.slice(0, 200) }, 500); }
-    minute = await legacyMinute(db, uid, s.per_minute_limit);
-    if (minute.used >= s.per_minute_limit) return json(req, { error: 'rate_limited', retry_after: 60, quota: await usageSnapshot(db, uid, s, minute) }, 429);
-  } else {
-    minute = rate.data as Minute;
-    if (!minute.allowed) return json(req, { error: 'rate_limited', retry_after: minute.retry_after, quota: await usageSnapshot(db, uid, s, minute) }, 429);
-  }
-  // A request that ends without an answer must stay retryable with the same request_id. The event itself is
-  // KEPT (it still counts towards the per-minute limit, so failing requests cannot be used to bypass it) —
-  // only its request_id is cleared.
-  const forgetRequest = () => db.from('ai_request_events').update({ request_id: null }).eq('user_id', uid).eq('request_id', requestId);
-  const day = todayUtc();
-  const { data: used, error: qErr } = await db.rpc('ai_consume', { p_user: uid, p_daily_limit: s.daily_limit });
-  if (qErr) { console.error('ai_consume_failed', qErr.message); await forgetRequest(); return json(req, { error: 'server_config', detail: qErr.message?.slice(0, 200) }, 500); }
-  if (used === null) { await forgetRequest(); return json(req, { error: 'daily_limit', limit: s.daily_limit, reset_at: nextUtcMidnight(), quota: await usageSnapshot(db, uid, s, minute) }, 429); }
 
   // ---------------------------------------------------------------- context (AF knowledge only when needed)
   let kb = '';
@@ -640,76 +881,213 @@ async function handle(req: Request): Promise<Response> {
     { role: 'user', parts: userParts },
   ];
 
-  // ---------------------------------------------------------------- call Gemini
-  const model = (Deno.env.get('GEMINI_MODEL') || s.model || 'gemini-3.5-flash-lite').replace(/[^a-z0-9.\-]/gi, '');
-  const ctrl = new AbortController();
-  const timer = setTimeout(() => ctrl.abort(), 60_000);
+  // ---------------------------------------------------------------- Phase 4.1: local model in the browser
+  // The browser talks to the user's own Ollama (localhost). The server only builds the same instructions,
+  // history and AF context as for a cloud request; nothing is charged here.
+  const maxTokens = tokenBudget(mode, prefs.response_style);
+  const temperature = mode === 'create' ? 0.7 : scope === 'af_studio' ? 0.4 : 0.6;
+  const chatMessages: ChatMsg[] = [{ role: 'system', content: system.replace(P.web.on[lang], P.web.off[lang]) },
+    ...contents.map((c) => ({ role: (c.role === 'model' ? 'assistant' : 'user') as ChatMsg['role'], content: (c.parts as { text?: string }[]).map((x) => x.text ?? '').filter(Boolean).join('\n') }))];
+  if (isPrepare) {
+    const tier = classify({ mode, outputType, message, historyChars: history.reduce((n, h) => n + h.content.length, 0), images: userParts.length - 1, web: false }, cfg.routing);
+    return json(req, { messages: chatMessages, conversation_id: conversationId, scope, mode, output_type: outputType, max_tokens: maxTokens, temperature, tier, images_dropped: userParts.length > 1 });
+  }
+
+  // ---------------------------------------------------------------- quotas (every mode, server-side only)
+  let minute: Minute | null = null;
+  // Phase 1A: the browser sends one request_id per user action and reuses it when it retries after a network
+  // error. The id is recorded by ai_rate_consume; a second request with the same id is not answered (and not
+  // charged) again — the client reloads the conversation instead. No new table: ai_request_events.request_id.
+  const requestId = typeof body.request_id === 'string' && UUID.test(body.request_id) ? body.request_id : crypto.randomUUID();
+  if (body.request_id === requestId) {
+    // checked BEFORE anything is charged: a retry of a request that already reached the server is not answered twice
+    const { count, error: dErr } = await db.from('ai_request_events').select('id', { count: 'exact', head: true }).eq('user_id', uid).eq('request_id', requestId);
+    if (!dErr && (count ?? 0) > 0) return json(req, { error: 'duplicate_request', conversation_id: body.conversation_id ?? null, quota: await usageSnapshot(db, uid, s) }, 409);
+  }
+  const rate = await db.rpc('ai_rate_consume', { p_user: uid, p_limit: s.per_minute_limit, p_request: requestId });
+  if (rate.error) {
+    if (!MISSING_FN(rate.error)) { console.error('ai_rate_consume_failed', rate.error.message); return json(req, { error: 'server_config', detail: rate.error.message?.slice(0, 200) }, 500); }
+    minute = await legacyMinute(db, uid, s.per_minute_limit);
+    if (minute.used >= s.per_minute_limit) return json(req, { error: 'rate_limited', retry_after: 60, quota: await usageSnapshot(db, uid, s, minute) }, 429);
+  } else {
+    minute = rate.data as Minute;
+    if (!minute.allowed) return json(req, { error: 'rate_limited', retry_after: minute.retry_after, quota: await usageSnapshot(db, uid, s, minute) }, 429);
+  }
+  // A request that ends without an answer must stay retryable with the same request_id. The event itself is
+  // KEPT (it still counts towards the per-minute limit, so failing requests cannot be used to bypass it) —
+  // only its request_id is cleared.
+  const forgetRequest = () => db.from('ai_request_events').update({ request_id: null }).eq('user_id', uid).eq('request_id', requestId);
+  const day = todayUtc();
+  // Phase 4.1: the daily platform allowance is reserved only when a platform-funded provider is actually called
+  // (local answers and the user's own keys do not use it). Atomic (ai_consume), refunded after a confirmed failure.
+  let used: number | null = null; let platformReserved = false;
+  const reservePlatform = async (): Promise<'ok' | 'limit' | 'error'> => {
+    if (platformReserved) return 'ok';
+    if (cfg.plan.shared_daily > 0 && cfg.teamMembers.length) {
+      const { data: team } = await db.from('ai_usage').select('count').eq('day', day).in('user_id', cfg.teamMembers);
+      if ((team ?? []).reduce((n, r) => n + (r.count as number), 0) >= cfg.plan.shared_daily) return 'limit';
+    }
+    const { data, error: qErr } = await db.rpc('ai_consume', { p_user: uid, p_daily_limit: s.daily_limit });
+    if (qErr) { console.error('ai_consume_failed', qErr.message); return 'error'; }
+    if (data === null) return 'limit';
+    used = data as number; platformReserved = true; return 'ok';
+  };
+
+  // ---------------------------------------------------------------- call Gemini (adapter; platform key or the user's own key)
   let reply = ''; let truncated = false; let webUsed = false;
   let grounding: { sources: Source[]; queries: string[] } = { sources: [], queries: [] };
   let failure: { code: string; status: number } | null = null;
-  const call = (withWeb: boolean) => fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`, {
-    method: 'POST', signal: ctrl.signal,
-    headers: { 'Content-Type': 'application/json', 'x-goog-api-key': key },
-    body: JSON.stringify({
-      systemInstruction: { parts: [{ text: withWeb ? system : system.replace(P.web.on[lang], P.web.off[lang]) }] },
-      contents,
-      ...(withWeb ? { tools: [{ google_search: {} }] } : {}),
-      generationConfig: { temperature: mode === 'create' ? 0.7 : scope === 'af_studio' ? 0.4 : 0.6, maxOutputTokens: tokenBudget(mode, prefs.response_style) },
-    }),
-  });
   let webNotice: string | null = null; let providerDetail = '';
-  try {
-    let res = await call(useWeb);
-    if (!res.ok && useWeb && [400, 403, 429].includes(res.status)) {
-      // The search tool has its own quota / permission. If Google rejects it (free-tier grounding limit,
-      // billing not enabled, model without search…) answer WITHOUT the web instead of failing.
-      const txt = (await res.text()).slice(0, 600);
-      console.error('gemini_search_rejected', res.status, txt);
-      webNotice = res.status === 429 ? 'search_quota' : 'search_unavailable';
-      providerDetail = googleReason(txt);
-      res = await call(false);
-    } else webUsed = useWeb;
-    let quotaHit = false;
-    if (!res.ok && res.status === 429) {
-      const txt = (await res.text()).slice(0, 900);
-      providerDetail = googleReason(txt) || providerDetail;
-      if (isQuotaExhausted(txt)) {
-        // the key's project ran out of its Gemini quota / billing → retrying now is pointless
-        console.error('gemini_quota_exhausted', txt);
-        quotaHit = true;
-      } else {
-        // short provider spike: one quiet retry before giving up
-        console.error('gemini_busy_retry', txt);
-        await new Promise((r) => setTimeout(r, 1500));
-        res = await call(false); webUsed = false;
+  let tokensIn = 0; let tokensOut = 0;
+  const runGemini = async (key: string, modelId: string, allowWeb: boolean) => {
+    const model = modelId.replace(/[^a-z0-9.\-]/gi, '');
+    const webOn = useWeb && allowWeb;
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), 60_000);
+    failure = null; webUsed = false; grounding = { sources: [], queries: [] };
+    const call = (withWeb: boolean) => fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`, {
+      method: 'POST', signal: ctrl.signal,
+      headers: { 'Content-Type': 'application/json', 'x-goog-api-key': key },
+      body: JSON.stringify({
+        systemInstruction: { parts: [{ text: withWeb ? system : system.replace(P.web.on[lang], P.web.off[lang]) }] },
+        contents,
+        ...(withWeb ? { tools: [{ google_search: {} }] } : {}),
+        generationConfig: { temperature, maxOutputTokens: maxTokens },
+      }),
+    });
+    try {
+      let res = await call(webOn);
+      if (!res.ok && webOn && [400, 403, 429].includes(res.status)) {
+        // The search tool has its own quota / permission. If Google rejects it (free-tier grounding limit,
+        // billing not enabled, model without search…) answer WITHOUT the web instead of failing.
+        const txt = (await res.text()).slice(0, 600);
+        console.error('gemini_search_rejected', res.status, txt);
+        webNotice = res.status === 429 ? 'search_quota' : 'search_unavailable';
+        providerDetail = googleReason(txt);
+        res = await call(false);
+      } else webUsed = webOn;
+      let quotaHit = false;
+      if (!res.ok && res.status === 429) {
+        const txt = (await res.text()).slice(0, 900);
+        providerDetail = googleReason(txt) || providerDetail;
+        if (isQuotaExhausted(txt)) {
+          // the key's project ran out of its Gemini quota / billing → retrying now is pointless
+          console.error('gemini_quota_exhausted', txt);
+          quotaHit = true;
+        } else {
+          // short provider spike: one quiet retry before giving up
+          console.error('gemini_busy_retry', txt);
+          await new Promise((r) => setTimeout(r, 1500));
+          res = await call(false); webUsed = false;
+        }
       }
+      if (quotaHit) {
+        failure = { code: 'provider_quota', status: 502 };
+      } else if (!res.ok) {
+        const txt = (await res.text()).slice(0, 900);
+        console.error('gemini_error', res.status, txt);
+        providerDetail = googleReason(txt) || providerDetail;
+        failure = { code: res.status === 429 ? (isQuotaExhausted(txt) ? 'provider_quota' : 'provider_busy') : (res.status === 401 || res.status === 403 ? 'provider_auth' : res.status === 404 ? 'provider_model' : 'provider_error'), status: 502 };
+      } else {
+        const data = await res.json();
+        const cand = data?.candidates?.[0];
+        reply = (cand?.content?.parts ?? []).map((p: { text?: string }) => p.text ?? '').join('').trim();
+        truncated = cand?.finishReason === 'MAX_TOKENS';
+        tokensIn = Number(data?.usageMetadata?.promptTokenCount) || 0; tokensOut = Number(data?.usageMetadata?.candidatesTokenCount) || 0;
+        if (webUsed) grounding = extractGrounding(cand);
+      }
+    } catch (e) {
+      console.error('gemini_exception', String(e));
+      failure = { code: 'provider_timeout', status: 504 };
+    } finally {
+      clearTimeout(timer);
     }
-    if (quotaHit) {
-      failure = { code: 'provider_quota', status: 502 };
-    } else if (!res.ok) {
-      const txt = (await res.text()).slice(0, 900);
-      console.error('gemini_error', res.status, txt);
-      providerDetail = googleReason(txt) || providerDetail;
-      failure = { code: res.status === 429 ? (isQuotaExhausted(txt) ? 'provider_quota' : 'provider_busy') : 'provider_error', status: 502 };
-    } else {
-      const data = await res.json();
-      const cand = data?.candidates?.[0];
-      reply = (cand?.content?.parts ?? []).map((p: { text?: string }) => p.text ?? '').join('').trim();
-      truncated = cand?.finishReason === 'MAX_TOKENS';
-      if (webUsed) grounding = extractGrounding(cand);
+  };
+
+  // ---------------------------------------------------------------- Phase 4.1: central router + cost protection
+  let route: Candidate | null = null; let routeSource: 'platform' | 'byok' | 'local' = 'platform';
+  const attempts: { provider: string; model: string; source: string; code: string }[] = [];
+  const histChars = history.reduce((n, h) => n + h.content.length, 0);
+  const images = userParts.length - 1;
+  const tier: Tier = classify({ mode, outputType, message, historyChars: histChars, images, web: useWeb }, cfg.routing);
+  let rr: ReturnType<typeof planRoute> | null = null;
+  if (isLocal) {
+    reply = localReply; routeSource = 'local';
+    tokensIn = Math.max(0, Math.min(Number(body.tokens_in) || 0, 2_000_000)); tokensOut = Math.max(0, Math.min(Number(body.tokens_out) || 0, 2_000_000));
+  } else {
+    const { data: today } = await db.from('ai_usage').select('count').eq('user_id', uid).eq('day', day).maybeSingle();
+    const platformBlocked = (today?.count ?? 0) >= s.daily_limit;
+    rr = planRoute({ tier, needs: { vision: images > 0, web: useWeb, chars: message.length + ctxStr.length + histChars }, providers: cfg.providers,
+      statuses: cfg.statuses, keys: cfg.keys, plan: cfg.plan, user: cfg.user, routing: cfg.routing, platformBlocked });
+    const inputChars = system.length + message.length + ctxStr.length + histChars;
+    for (const cand of rr.candidates) {
+      const t0 = Date.now(); let credited = false; let budgeted = 0;
+      if (cand.source === 'platform') {
+        const r = await reservePlatform();
+        if (r === 'error') { await forgetRequest(); return json(req, { error: 'server_config', detail: 'ai_consume' }, 500); }
+        if (r === 'limit') { attempts.push({ provider: cand.provider, model: cand.model, source: cand.source, code: 'daily_limit' }); continue; }
+      }
+      if (cand.paid) {
+        // paid platform model: user credits (atomic, once per request_id) + the provider's monthly budget
+        const amount = reserveAmount(cand, inputChars, maxTokens);
+        if (!(amount > 0)) { attempts.push({ provider: cand.provider, model: cand.model, source: cand.source, code: 'no_price' }); continue; }
+        const { data: bal } = await db.rpc('ai_credit_spend', { p_user: uid, p_request: requestId, p_amount: amount, p_provider: cand.provider, p_model: cand.model });
+        if (bal === null || bal === -1) { attempts.push({ provider: cand.provider, model: cand.model, source: cand.source, code: bal === -1 ? 'duplicate_request' : 'no_credits' }); continue; }
+        credited = true;
+        const p0 = cfg.providers.find((x) => x.id === cand.provider);
+        const { data: inBudget } = await db.rpc('ai_budget_reserve', { p_provider: cand.provider, p_amount: amount, p_limit: p0?.monthly_budget_usd ?? 0 });
+        if (!inBudget) { await db.rpc('ai_credit_refund', { p_request: requestId }); attempts.push({ provider: cand.provider, model: cand.model, source: cand.source, code: 'budget_exhausted' }); continue; }
+        budgeted = amount;
+      }
+      const key = await providerKey(db, uid, cand, cfg);
+      if (!key.ok) { attempts.push({ provider: cand.provider, model: cand.model, source: cand.source, code: key.code }); if (credited) await db.rpc('ai_credit_refund', { p_request: requestId }); if (budgeted) await db.rpc('ai_budget_adjust', { p_provider: cand.provider, p_delta: -budgeted }); continue; }
+      reply = ''; truncated = false; tokensIn = 0; tokensOut = 0; providerDetail = '';
+      let retryAfter: number | null = null; let rem: { r: number | null; t: number | null } = { r: null, t: null };
+      if (cand.kind === 'gemini') {
+        await runGemini(key.key, cand.model, cand.web);
+      } else {
+        const out = await callOpenAI({ baseUrl: key.baseUrl, key: key.key, model: cand.model, messages: chatMessages, temperature, maxTokens, headers: key.headers });
+        reply = out.reply; truncated = out.truncated; tokensIn = out.tokensIn; tokensOut = out.tokensOut; retryAfter = out.retryAfter ?? null;
+        rem = { r: out.remainingRequests ?? null, t: out.remainingTokens ?? null };
+        failure = out.ok ? null : { code: out.code || 'provider_error', status: out.code === 'provider_timeout' ? 504 : 502 };
+        providerDetail = out.ok ? '' : String(out.detail || '');
+      }
+      const f = failure as { code: string; status: number } | null;
+      const cost = f ? null : estimateCost(cand, tokensIn, tokensOut);
+      // health of PLATFORM providers is shared; a user's own key only marks that user's key
+      if (cand.source === 'platform') await recordProvider(db, cand.provider, f?.code ?? null, providerDetail, retryAfter, rem);
+      else if (f) await db.from('ai_user_keys').update({ last_error: (f.code + (providerDetail ? ': ' + maskSecrets(providerDetail) : '')).slice(0, 240) }).eq('user_id', uid).eq('provider', cand.provider);
+      await logUsage(db, { user_id: uid, request_id: requestId, source: cand.source === 'platform' && cand.provider === 'ollama_hosted' ? 'hosted' : cand.source, provider: cand.provider, model: cand.model, mode, tier,
+        tokens_in: tokensIn || null, tokens_out: tokensOut || null, cost_usd: cost, status: f ? 'error' : 'ok', error_code: f?.code ?? null, fallback_from: attempts[0]?.provider ?? null, latency_ms: Date.now() - t0 });
+      if (cand.source === 'byok' && f?.code === 'provider_auth') await db.from('ai_user_keys').update({ status: 'invalid', last_error: maskSecrets(providerDetail) }).eq('user_id', uid).eq('provider', cand.provider);
+      if (!f) {
+        if (budgeted) await db.rpc('ai_budget_adjust', { p_provider: cand.provider, p_delta: (cost ?? budgeted) - budgeted });
+        route = cand; routeSource = cand.source; break;
+      }
+      if (credited) await db.rpc('ai_credit_refund', { p_request: requestId });
+      if (budgeted) await db.rpc('ai_budget_adjust', { p_provider: cand.provider, p_delta: -budgeted });
+      attempts.push({ provider: cand.provider, model: cand.model, source: cand.source, code: f.code });
     }
-  } catch (e) {
-    console.error('gemini_exception', String(e));
-    failure = { code: 'provider_timeout', status: 504 };
-  } finally {
-    clearTimeout(timer);
   }
-  if (failure) {
-    await refund(db, uid, day); // confirmed generation failure → reserved daily request returned
+  if (!isLocal && !route) {
+    if (platformReserved) await refund(db, uid, day); // confirmed generation failure → reserved daily request returned
     await forgetRequest();      // …and the same request_id may be retried
-    return json(req, { error: failure.code, refunded: true, detail: providerDetail, quota: await usageSnapshot(db, uid, s, minute) }, failure.status);
+    const alternatives = { local: true, byok: cfg.plan.allow_byok && cfg.byok, keys: cfg.keys.filter((k) => k.status === 'ok').length };
+    const blocked = rr?.blocked ?? [];
+    const last = attempts[attempts.length - 1]?.code;
+    if (!attempts.length || attempts.every((x) => x.code === 'daily_limit')) {
+      const code = blocked.some((b) => b.endsWith(':daily_limit')) || attempts.some((x) => x.code === 'daily_limit') ? 'daily_limit'
+        : images > 0 && blocked.some((b) => b.endsWith(':no_vision')) ? 'no_vision_provider' : 'no_provider';
+      return json(req, { error: code, limit: s.daily_limit, reset_at: nextUtcMidnight(), alternatives, blocked, attempts, quota: await usageSnapshot(db, uid, s, minute) }, code === 'daily_limit' ? 429 : 503);
+    }
+    const code = last === 'no_credits' || last === 'budget_exhausted' || last === 'no_price' ? last : (failure as { code: string } | null)?.code || last || 'provider_error';
+    return json(req, { error: code, refunded: platformReserved, detail: providerDetail, attempts, alternatives, quota: await usageSnapshot(db, uid, s, minute) }, code === 'provider_timeout' ? 504 : 502);
   }
   if (!reply) reply = lang === 'en' ? 'I could not form an answer. Please rephrase the request.' : 'Не удалось сформировать ответ. Переформулируйте запрос.';
+  if (used === null) { const { data: u } = await db.from('ai_usage').select('count').eq('user_id', uid).eq('day', day).maybeSingle(); used = (u?.count as number) ?? 0; }
+  const routeInfo = isLocal ? { source: 'local', provider: 'ollama_local', model: localModel, tier }
+    : { source: routeSource, provider: route!.provider, model: route!.model, tier, requested_tier: rr?.requested, downgraded: !!rr?.downgraded, fallback_from: attempts[0]?.provider ?? null,
+        cost_usd: estimateCost(route!, tokensIn, tokensOut), web_capable: route!.web, attempts };
 
   // ---------------------------------------------------------------- persist (Phase 1A: never claim a save that did not happen)
   // saved: true — stored · false — answer generated but NOT stored (save_error says why) · null — not meant to be stored
@@ -732,8 +1110,9 @@ async function handle(req: Request): Promise<Response> {
       ];
       const meta = grounding.sources.length || grounding.queries.length ? { items: grounding.sources, queries: grounding.queries } : null;
       if (meta) rows[1].sources = meta;
+      if (cfg.installed) { rows[1].provider = routeInfo.provider; rows[1].model = routeInfo.model; }
       let { error: mErr } = await db.from('ai_messages').insert(rows);
-      if (mErr && meta && MISSING_COL(mErr)) { delete rows[1].sources; ({ error: mErr } = await db.from('ai_messages').insert(rows)); } // migration 0004 not applied yet
+      if (mErr && MISSING_COL(mErr)) { delete rows[1].sources; delete rows[1].provider; delete rows[1].model; ({ error: mErr } = await db.from('ai_messages').insert(rows)); } // migrations 0004 / 4.1 not applied yet
       if (mErr) {
         console.error('messages_insert_failed', mErr.code, mErr.message);
         saveError = 'messages_insert_failed';
@@ -750,10 +1129,209 @@ async function handle(req: Request): Promise<Response> {
     }
   }
 
+  if (isLocal) await logUsage(db, { user_id: uid, request_id: requestId, source: 'local', provider: 'ollama_local', model: localModel, mode, tier, tokens_in: tokensIn || null, tokens_out: tokensOut || null, cost_usd: 0, status: 'ok', error_code: null, fallback_from: null, latency_ms: null });
   return json(req, {
-    conversation_id: conversationId, reply, ephemeral, saved, save_error: saveError, replaced, scope, mode, output_type: outputType, truncated,
-    web: { available: scope === 'general' && s.web_search !== false, used: webUsed, notice: webNotice, detail: webNotice ? providerDetail : '', sources: grounding.sources, queries: grounding.queries },
+    conversation_id: conversationId, reply, ephemeral, saved, save_error: saveError, replaced, scope, mode, output_type: outputType, truncated, route: routeInfo,
+    web: { available: scope === 'general' && s.web_search !== false && (isLocal ? false : !!route?.web), used: webUsed, notice: webNotice, detail: webNotice ? providerDetail : '', sources: grounding.sources, queries: grounding.queries },
     usage: { today: used, limit: s.daily_limit },
     quota: { enabled: true, daily: dailyBlock(used as number, s.daily_limit), minute: minuteBlock(minute), server_time: new Date().toISOString() },
   });
+}
+
+
+// =====================================================================
+// Phase 4.1 — configuration, keys, provider health, usage log, settings actions
+// =====================================================================
+const KEY_PROVIDERS = ['gemini', 'groq', 'openrouter', 'openai'];
+const HOSTED_URL = () => { const u = (Deno.env.get('OLLAMA_HOSTED_URL') || '').trim().replace(/\/$/, ''); return /^https:\/\/[a-z0-9.\-]+(:\d+)?(\/[\w.\-/]*)?$/i.test(u) ? u : ''; };
+const siteHeaders = (id: string): Record<string, string> => id === 'openrouter' ? { 'HTTP-Referer': (Deno.env.get('SITE_URL') || 'https://haniex.github.io/AF'), 'X-Title': 'AF STUDIO' } : {};
+type AiCfg = { installed: boolean; plan: Plan & { label: string; per_minute: number; shared_daily: number; monthly_credits: number }; credits: number; teamMembers: string[];
+  providers: (ProviderCfg & { label: string; base_url: string | null; key_env: string | null; note?: string })[]; routing: Routing; statuses: StatusRow[];
+  keys: (UserKey & { last4: string; verified_at: string | null; last_error: string | null })[]; user: UserCfg; byok: boolean };
+
+/** Everything the router needs. Before the 4.1 migration: Gemini from the old settings, FREE limits from ai_settings. */
+async function loadAiConfig(db: Db, uid: string, s: Settings): Promise<AiCfg> {
+  const legacyPlan = { id: 'free', label: 'Free', daily_requests: s.daily_limit, per_minute: s.per_minute_limit, max_tier: 'complex' as Tier, allow_paid: false, allow_byok: false, shared_daily: 0, monthly_credits: 0 };
+  const legacy: AiCfg = {
+    installed: false, plan: legacyPlan, credits: 0, teamMembers: [],
+    providers: [{ id: 'gemini', label: 'Google Gemini', kind: 'gemini', enabled: !!s.enabled, paid: false, priority: 20, allow_byok: false, available: !!Deno.env.get('GEMINI_API_KEY'), base_url: null, key_env: 'GEMINI_API_KEY',
+      models: [{ id: Deno.env.get('GEMINI_MODEL') || s.model || 'gemini-3.5-flash-lite', vision: true, web: true }] }],
+    routing: { rules: {}, allow_fallback: false, simple_max_chars: 280, complex_min_chars: 1800 }, statuses: [], keys: [],
+    user: { routing: 'auto', allow_fallback: true, byok_in_auto: false }, byok: false,
+  };
+  const [prov, rout, plans, up, us, keys, st] = await Promise.all([
+    db.from('ai_providers').select('*').order('priority'), db.from('ai_routing').select('*').eq('id', 1).maybeSingle(), db.from('ai_plans').select('*'),
+    db.from('ai_user_plans').select('*').eq('user_id', uid).maybeSingle(), db.from('ai_user_settings').select('*').eq('user_id', uid).maybeSingle(),
+    db.from('ai_user_keys').select('provider,model,status,last4,verified_at,last_error').eq('user_id', uid), db.from('ai_provider_status').select('provider,cooldown_until,last_error_at,last_error,last_ok_at,remaining_requests'),
+  ]);
+  if (prov.error || plans.error) { if (!MISSING_TABLE(prov.error) && !MISSING_TABLE(plans.error)) console.error('ai_config_failed', prov.error?.message || plans.error?.message); return legacy; }
+  const planId = (up.data?.plan_id as string) || 'free';
+  const pr = (plans.data ?? []).find((x) => x.id === planId) ?? (plans.data ?? []).find((x) => x.id === 'free');
+  const plan = pr ? { id: pr.id, label: pr.label, daily_requests: pr.daily_requests, per_minute: pr.per_minute, max_tier: pr.max_tier as Tier, allow_paid: !!pr.allow_paid, allow_byok: !!pr.allow_byok, shared_daily: pr.shared_daily || 0, monthly_credits: Number(pr.monthly_credits) || 0 } : legacyPlan;
+  let teamMembers: string[] = [];
+  if (plan.shared_daily > 0 && up.data?.team_id) {
+    const { data: m } = await db.from('ws_members').select('user_id').eq('workspace_id', up.data.team_id).limit(500);
+    teamMembers = (m ?? []).map((x) => x.user_id as string);
+    if (!teamMembers.includes(uid)) teamMembers = [];
+  }
+  const providers = (prov.data ?? []).map((x) => {
+    const available = x.id === 'ollama_hosted' ? !!HOSTED_URL() : !!(x.key_env && Deno.env.get(x.key_env));
+    let models = Array.isArray(x.models) ? x.models : [];
+    if (x.id === 'gemini') {
+      const envModel = Deno.env.get('GEMINI_MODEL');
+      if (!models.length) models = [{ id: envModel || s.model, vision: true, web: true }];
+      else if (envModel) models = models.map((m: { id: string }, i: number) => (i === 0 ? { ...m, id: envModel } : m));
+    }
+    return { id: x.id, label: x.label, kind: x.kind, base_url: x.base_url, key_env: x.key_env, note: x.note, enabled: !!x.enabled && !!s.enabled, paid: !!x.paid, priority: x.priority,
+      models, allow_byok: !!x.allow_byok, monthly_budget_usd: Number(x.monthly_budget_usd) || 0, available };
+  });
+  const r = rout.data;
+  const u = us.data;
+  return {
+    installed: true, plan, credits: Number(up.data?.credits) || 0, teamMembers, providers,
+    routing: r ? { rules: r.rules || {}, allow_fallback: !!r.allow_fallback, simple_max_chars: r.simple_max_chars, complex_min_chars: r.complex_min_chars } : legacy.routing,
+    statuses: (st.data ?? []) as StatusRow[],
+    keys: (keys.data ?? []) as AiCfg['keys'],
+    user: u ? { routing: u.routing, preferred_provider: u.preferred_provider, preferred_model: u.preferred_model, allow_fallback: !!u.allow_fallback, byok_in_auto: !!u.byok_in_auto } : legacy.user,
+    byok: !!byokSecret(),
+  };
+}
+const MISSING_TABLE = (e: { code?: string; message?: string } | null) => !!e && (e.code === '42P01' || e.code === 'PGRST205' || /relation .* does not exist|Could not find the table/i.test(e.message ?? ''));
+
+/** Key + endpoint for one candidate. Platform keys come from secrets; user keys are decrypted only here. */
+async function providerKey(db: Db, uid: string, c: Candidate, cfg: AiCfg): Promise<{ ok: true; key: string; baseUrl: string; headers: Record<string, string> } | { ok: false; code: string }> {
+  const p = cfg.providers.find((x) => x.id === c.provider);
+  if (!p) return { ok: false, code: 'no_provider' };
+  const baseUrl = p.id === 'ollama_hosted' ? HOSTED_URL() + '/v1' : (p.base_url || '');
+  if (c.source === 'platform') {
+    const key = p.id === 'ollama_hosted' ? (Deno.env.get('OLLAMA_HOSTED_KEY') || '') : (p.key_env ? Deno.env.get(p.key_env) || '' : '');
+    if (!key && p.id !== 'ollama_hosted') return { ok: false, code: 'no_key' };
+    return { ok: true, key, baseUrl, headers: siteHeaders(p.id) };
+  }
+  const secret = byokSecret(); if (!secret) return { ok: false, code: 'byok_unavailable' };
+  const { data } = await db.from('ai_user_keys').select('ciphertext,iv').eq('user_id', uid).eq('provider', c.provider).maybeSingle();
+  if (!data) return { ok: false, code: 'no_key' };
+  const key = await decryptKey(data.ciphertext as string, data.iv as string, uid + ':' + c.provider, secret);
+  if (!key) return { ok: false, code: 'byok_unavailable' };
+  return { ok: true, key, baseUrl, headers: siteHeaders(p.id) };
+}
+
+/** Provider health from REAL responses: errors, cooldown after 429 / exhausted quota, remaining limits from headers. */
+async function recordProvider(db: Db, provider: string, code: string | null, detail: string, retryAfter: number | null, rem: { r: number | null; t: number | null }) {
+  try {
+    const now = new Date().toISOString();
+    if (!code) {
+      await db.from('ai_provider_status').upsert({ provider, last_ok_at: now, consecutive_errors: 0, cooldown_until: null, remaining_requests: rem.r, remaining_tokens: rem.t, updated_at: now });
+      return;
+    }
+    const { data: prev } = await db.from('ai_provider_status').select('consecutive_errors').eq('provider', provider).maybeSingle();
+    await db.from('ai_provider_status').upsert({ provider, last_error_at: now, last_error: (code + (detail ? ': ' + maskSecrets(detail) : '')).slice(0, 240),
+      consecutive_errors: ((prev?.consecutive_errors as number) || 0) + 1, cooldown_until: cooldownUntil(code, retryAfter), remaining_requests: rem.r, remaining_tokens: rem.t, updated_at: now });
+  } catch (e) { console.error('provider_status_failed', String(e)); }
+}
+async function logUsage(db: Db, row: Record<string, unknown>) {
+  const { error } = await db.from('ai_usage_log').insert(row);
+  if (error && !MISSING_TABLE(error)) console.error('ai_usage_log_failed', error.message);
+}
+const isAdminUser = async (db: Db, uid: string) => { const { data } = await db.from('user_roles').select('role').eq('user_id', uid).maybeSingle(); return data?.role === 'admin'; };
+const publicProvider = (p: AiCfg['providers'][number], st: StatusRow[]) => {
+  const s = st.find((x) => x.provider === p.id) as (StatusRow & { last_error_at?: string; last_ok_at?: string; remaining_requests?: number }) | undefined;
+  return { id: p.id, label: p.label, kind: p.kind, enabled: p.enabled, available: p.available, paid: p.paid, allow_byok: p.allow_byok, priority: p.priority, note: p.note ?? '',
+    models: (p.models || []).filter((m) => m.enabled !== false).map((m) => ({ id: m.id, tiers: m.tiers ?? null, vision: !!m.vision, web: !!m.web, price_in: m.price_in ?? null, price_out: m.price_out ?? null })),
+    status: s ? { cooldown_until: s.cooldown_until ?? null, last_ok_at: s.last_ok_at ?? null, last_error_at: s.last_error_at ?? null } : null };
+};
+
+/** AI settings of the user (providers, plan, keys) and admin infrastructure actions. Returns [body, status]. */
+async function settingsAction(db: Db, uid: string, body: Body, cfg: AiCfg, s: Settings): Promise<[unknown, number]> {
+  const act = body.action;
+  if (!cfg.installed && act !== 'providers') return [{ error: 'not_installed' }, 503];
+  if (act === 'providers') {
+    const { data: hist } = cfg.installed ? await db.from('ai_usage_log').select('created_at,source,provider,model,tier,tokens_in,tokens_out,cost_usd,status,error_code,fallback_from').eq('user_id', uid).order('created_at', { ascending: false }).limit(25) : { data: [] };
+    const { data: u } = await db.from('ai_usage').select('count').eq('user_id', uid).eq('day', todayUtc()).maybeSingle();
+    return [{
+      installed: cfg.installed, enabled: !!s.enabled, plan: cfg.plan, credits: cfg.credits, daily: dailyBlock((u?.count as number) ?? 0, s.daily_limit),
+      providers: cfg.providers.map((p) => publicProvider(p, cfg.statuses)), routing: { allow_fallback: cfg.routing.allow_fallback, rules: cfg.routing.rules },
+      keys: cfg.keys.map((k) => ({ provider: k.provider, last4: k.last4, model: k.model, status: k.status, verified_at: k.verified_at, last_error: k.last_error })),
+      key_providers: KEY_PROVIDERS.filter((id) => cfg.providers.find((p) => p.id === id)?.allow_byok), byok_available: cfg.byok && cfg.plan.allow_byok,
+      settings: cfg.user, history: hist ?? [],
+    }, 200];
+  }
+  const provider = String(body.provider ?? '');
+  const p = cfg.providers.find((x) => x.id === provider);
+  if (act === 'key_save' || act === 'key_test' || act === 'key_model' || act === 'key_delete') {
+    if (!p || !KEY_PROVIDERS.includes(provider) || !p.allow_byok) return [{ error: 'bad_provider' }, 400];
+    if (act === 'key_delete') { await db.from('ai_user_keys').delete().eq('user_id', uid).eq('provider', provider); return [{ ok: true }, 200]; }
+    if (act === 'key_model') {
+      const model = String(body.model ?? '').trim();
+      if (!/^[\w.:\-/]{1,120}$/.test(model)) return [{ error: 'bad_model' }, 400];
+      const { error } = await db.from('ai_user_keys').update({ model, updated_at: new Date().toISOString() }).eq('user_id', uid).eq('provider', provider);
+      return error ? [{ error: 'server_error' }, 500] : [{ ok: true, model }, 200];
+    }
+    const secret = byokSecret();
+    if (!secret) return [{ error: 'byok_unavailable' }, 503];
+    if (!cfg.plan.allow_byok) return [{ error: 'byok_plan' }, 403];
+    // key checks are limited like AI requests (no key-testing floods through the platform)
+    const rate = await db.rpc('ai_rate_consume', { p_user: uid, p_limit: s.per_minute_limit, p_request: null });
+    if (!rate.error && rate.data && !(rate.data as Minute).allowed) return [{ error: 'rate_limited', retry_after: (rate.data as Minute).retry_after }, 429];
+    let key = '';
+    if (act === 'key_save') {
+      key = String(body.key ?? '').trim();
+      if (!keyLooksValid(provider, key)) return [{ error: 'key_format' }, 400];
+    } else {
+      const { data } = await db.from('ai_user_keys').select('ciphertext,iv').eq('user_id', uid).eq('provider', provider).maybeSingle();
+      if (!data) return [{ error: 'not_found' }, 404];
+      key = (await decryptKey(data.ciphertext as string, data.iv as string, uid + ':' + provider, secret)) || '';
+      if (!key) return [{ error: 'byok_unavailable' }, 503];
+    }
+    const test = await listModels(p.kind, p.base_url, key);
+    if (!test.ok) {
+      if (act === 'key_test') await db.from('ai_user_keys').update({ status: test.code === 'provider_auth' ? 'invalid' : 'error', last_error: (test.code + ': ' + (test.detail || '')).slice(0, 240), updated_at: new Date().toISOString() }).eq('user_id', uid).eq('provider', provider);
+      return [{ error: test.code === 'provider_auth' ? 'key_invalid' : 'key_check_failed', detail: test.detail || '', status: test.status ?? null }, 400];
+    }
+    const now = new Date().toISOString();
+    if (act === 'key_save') {
+      const { ciphertext, iv } = await encryptKey(key, uid + ':' + provider, secret);
+      const keep = cfg.keys.find((k) => k.provider === provider)?.model;
+      const model = keep && test.models.some((m) => m.id === keep) ? keep : null;
+      const { error } = await db.from('ai_user_keys').upsert({ user_id: uid, provider, ciphertext, iv, last4: key.slice(-4), model, status: 'ok', last_error: null, verified_at: now, updated_at: now });
+      if (error) return [{ error: 'server_error' }, 500];
+    } else await db.from('ai_user_keys').update({ status: 'ok', last_error: null, verified_at: now }).eq('user_id', uid).eq('provider', provider);
+    return [{ ok: true, last4: key.slice(-4), models: test.models.map((m) => m.id).slice(0, 200) }, 200];
+  }
+  // ---------------------------------------------------------------- admin
+  if (!(await isAdminUser(db, uid))) return [{ error: 'forbidden' }, 403];
+  if (act === 'admin_status') {
+    const month = new Date().toISOString().slice(0, 7) + '-01';
+    const [{ data: st }, { data: budget }] = await Promise.all([db.from('ai_provider_status').select('*').order('provider'), db.from('ai_budget').select('*').eq('month', month)]);
+    return [{ providers: cfg.providers.map((x) => ({ id: x.id, available: x.available, key_env: x.key_env, hosted_url: x.id === 'ollama_hosted' ? !!HOSTED_URL() : undefined })),
+      status: st ?? [], budget: budget ?? [], byok_secret: cfg.byok }, 200];
+  }
+  if (!p) return [{ error: 'bad_provider' }, 400];
+  const pk = await providerKey(db, uid, { source: 'platform', provider: p.id, kind: p.kind, model: '', paid: p.paid, web: false, vision: false, price_in: null, price_out: null }, cfg);
+  if (!pk.ok) return [{ error: pk.code }, 400];
+  if (act === 'admin_models') {
+    const r = await listModels(p.kind, pk.baseUrl, pk.key);
+    await recordProvider(db, p.id, r.ok ? null : (r.code || 'provider_error'), r.detail || '', null, { r: null, t: null });
+    return r.ok ? [{ models: r.models }, 200] : [{ error: r.code, detail: r.detail, status: r.status ?? null }, 502];
+  }
+  if (act === 'admin_test') {
+    const model = String(body.model ?? '').trim() || p.models[0]?.id || '';
+    if (!model) return [{ error: 'bad_model' }, 400];
+    if (p.paid) { const { data: okB } = await db.rpc('ai_budget_reserve', { p_provider: p.id, p_amount: 0.001, p_limit: p.monthly_budget_usd }); if (!okB) return [{ error: 'budget_exhausted' }, 402]; }
+    const t0 = Date.now();
+    let out: { ok: boolean; reply: string; code?: string; detail?: string };
+    if (p.kind === 'gemini') {
+      const res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model.replace(/[^a-z0-9.\-]/gi, '')}:generateContent`, { method: 'POST', headers: { 'Content-Type': 'application/json', 'x-goog-api-key': pk.key },
+        body: JSON.stringify({ contents: [{ role: 'user', parts: [{ text: 'Reply with the single word OK.' }] }], generationConfig: { maxOutputTokens: 8 } }) }).catch(() => null);
+      const txt = res ? await res.text() : '';
+      out = res?.ok ? { ok: true, reply: (JSON.parse(txt)?.candidates?.[0]?.content?.parts ?? []).map((x: { text?: string }) => x.text ?? '').join('').trim() } : { ok: false, reply: '', code: res ? (res.status === 429 ? (isQuotaExhausted(txt) ? 'provider_quota' : 'provider_busy') : 'provider_error') : 'provider_network', detail: googleReason(txt) };
+    } else {
+      const r = await callOpenAI({ baseUrl: pk.baseUrl, key: pk.key, model, messages: [{ role: 'user', content: 'Reply with the single word OK.' }], temperature: 0, maxTokens: 8, timeoutMs: 20_000, headers: pk.headers });
+      out = r;
+    }
+    await recordProvider(db, p.id, out.ok ? null : (out.code || 'provider_error'), out.detail || '', null, { r: null, t: null });
+    await logUsage(db, { user_id: uid, source: p.id === 'ollama_hosted' ? 'hosted' : 'platform', provider: p.id, model, mode: 'admin_test', tier: 'simple', status: out.ok ? 'ok' : 'error', error_code: out.ok ? null : out.code, latency_ms: Date.now() - t0 });
+    return out.ok ? [{ ok: true, reply: out.reply.slice(0, 60), latency_ms: Date.now() - t0 }, 200] : [{ error: out.code, detail: out.detail }, 502];
+  }
+  return [{ error: 'bad_request' }, 400];
 }

@@ -1,6 +1,7 @@
 // AF STUDIO — i18n (RU/EN). Static UI strings live here; DB content uses *_ru / *_en columns.
 import { WX, WX_NAV } from './i18n-wx.js';
 import { W3, W3_NAV } from './i18n-ws3.js';
+import { AX4, AX4A, AX4_NAV } from './i18n-ai4.js';
 const DICT = {
   ru: {
     brand: { studio: 'AF STUDIO', tagline: 'Платформа 3D-визуализации' },
@@ -692,6 +693,8 @@ const DICT = {
 for (const l of ['ru', 'en']) { DICT[l].wx = WX[l]; Object.assign(DICT[l].nav, WX_NAV[l]); }
 // Phase 3: universal workspace strings
 for (const l of ['ru', 'en']) { DICT[l].w3 = W3[l]; Object.assign(DICT[l].nav, W3_NAV[l]); }
+// Phase 4.1: AI infrastructure (settings page, AF AI routing notices, AF Admin)
+for (const l of ['ru', 'en']) { DICT[l].ax4 = AX4[l]; DICT[l].ax4a = AX4A[l]; Object.assign(DICT[l].nav, AX4_NAV[l]); }
 
 const LANG_KEY = 'af.lang'; // own key: independent from the old site on the same domain
 let current = localStorage.getItem(LANG_KEY) === 'en' ? 'en' : 'ru';

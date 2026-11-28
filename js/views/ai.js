@@ -16,6 +16,8 @@ import { mountUsage } from '../components/usage-meter.js';
 import { openSettingsCenter } from '../components/settings-center.js';
 import { renderAnswer, toPlainText, downloadText, safeFileName, extFor } from '../core/ai-render.js';
 import { takeAiLaunch } from '../core/launch.js';
+import { getLocal, isReady, chat as localChat } from '../core/ollama.js';
+import { classify, chooseTarget } from '../core/ai-router.js';
 import { OUTPUT_TYPES, SCOPES, AF_ONLY, groupByDate, filterConversations, effectiveScope, safeSourceUrl, requestIdFor, UNCERTAIN_ERRORS, saveStatus } from '../core/ai-chat-utils.js';
 
 export { OUTPUT_TYPES, groupByDate, filterConversations, effectiveScope };
@@ -34,6 +36,7 @@ const IC = {
   gear: I('<circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.6 1.6 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.6 1.6 0 0 0-2.7 1.1V21a2 2 0 1 1-4 0v-.1A1.6 1.6 0 0 0 7.4 19.4a1.6 1.6 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1A1.6 1.6 0 0 0 3.9 14H3.8a2 2 0 1 1 0-4h.1A1.6 1.6 0 0 0 5.4 7.4a1.6 1.6 0 0 0-.3-1.8L5 5.5a2 2 0 1 1 2.8-2.8l.1.1a1.6 1.6 0 0 0 1.8.3H9.8a1.6 1.6 0 0 0 1-1.5V1.5"/>'),
   plus: I('<path d="M12 5v14M5 12h14"/>'),
   x: I('<path d="M6 6l12 12M18 6 6 18"/>'),
+  chip: I('<rect x="6" y="6" width="12" height="12" rx="2"/><path d="M9 2v3M15 2v3M9 19v3M15 19v3M2 9h3M2 15h3M19 9h3M19 15h3"/>'),
   globe: I('<circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c2.6 2.8 3.9 5.8 3.9 9s-1.3 6.2-3.9 9c-2.6-2.8-3.9-5.8-3.9-9S9.4 5.8 12 3Z"/>'),
 };
 const WEB_KEY = 'af.ai.web'; // per-device UI choice; the server still decides (admin switch, scope)
@@ -51,6 +54,9 @@ export async function render(el, { params }) {
   let conversations = []; let messages = []; let busy = false; let blocked = null; let search = '';
   let scopeColumn = true; // false until migration 20261126000003 is applied
   let web = webPref(); let webAdmin = true; // webAdmin: server-side switch (ai_settings.web_search)
+  // Phase 4.1: where answers come from (account setting ai_user_settings + this device's local model)
+  let aiRouting = { routing: 'auto', allow_fallback: true };
+  const uidMe = auth.user.id;
   if (!conversationId) { mode = ['chat', 'brief', 'estimate'].includes(prefs.default_mode) ? prefs.default_mode : 'chat'; outputType = null; }
 
   el.innerHTML = String(html`
@@ -84,6 +90,7 @@ export async function render(el, { params }) {
             <span data-mode-chip></span>
             <button type="button" class="ax-ctx" data-ctx></button>
             <button type="button" class="ax-web" data-web aria-pressed="false">${raw(IC.globe)}<span>${t('ax.web')}</span></button>
+            <a class="ax-route-chip" href="#/ai-settings" data-route-chip title="${t('ax4.routeChipHint')}"></a>
             <span class="ax-grow"></span>
             <button type="submit" class="ax-send" aria-label="${t('common.send')}">${icon('send')}</button>
           </div>
@@ -155,6 +162,24 @@ export async function render(el, { params }) {
     toast(t('ax.scopeSaved', { scope: t('ax.scope.' + next) }), 'ok', 2200);
   }
   $('[data-ctx]', el).addEventListener('click', () => setScope(scope === 'general' ? 'af_studio' : 'general'));
+  // ---------------------------------------------------------------- Phase 4.1: model chip (route) in the composer
+  function paintRouteChip() {
+    const c = $('[data-route-chip]', el); if (!c) return;
+    const loc = getLocal(uidMe);
+    const r = aiRouting.routing;
+    const label = r === 'local' ? (isReady(loc) ? t('ax4.chip.local', { model: loc.model }) : t('ax4.chip.localOff'))
+      : r === 'auto' ? (isReady(loc) ? t('ax4.chip.autoLocal', { model: loc.model }) : t('ax4.chip.auto'))
+      : t('ax4.chip.' + r);
+    c.innerHTML = String(html`${raw(IC.chip)}<span>${label}</span>`);
+    c.classList.toggle('is-warn', r === 'local' && !isReady(loc));
+  }
+  supabase.from('ai_user_settings').select('routing,allow_fallback').eq('user_id', uidMe).maybeSingle()
+    .then(({ data }) => { if (data) aiRouting = data; paintRouteChip(); }, () => paintRouteChip());
+  const onLocalAi = () => paintRouteChip();
+  window.addEventListener('af:local-ai', onLocalAi);
+  cleanups.push(() => window.removeEventListener('af:local-ai', onLocalAi));
+  paintRouteChip();
+
   $('[data-web]', el).addEventListener('click', () => {
     web = !web; try { localStorage.setItem(WEB_KEY, web ? '1' : '0'); } catch (_) { /* noop */ }
     paintWeb(); toast(t(web ? 'ax.webOn' : 'ax.webOff'), 'info', 1800);
@@ -284,6 +309,7 @@ export async function render(el, { params }) {
     const af = effectiveScope(mode, scope) === 'af_studio';
     return html`<article class="ax-msg ax-msg--ai" data-i="${i}">
       <div class="ax-answer af-md">${r.html}</div>
+      ${routeLabel(m)}
       ${m.truncated ? html`<p class="ax-note">${t('ax.truncated')}</p>` : ''}
       ${m.unsaved ? html`<p class="ax-note ax-note--warn">${t('ax.notSavedNote')}</p>` : ''}
       ${sourcesHtml(m.sources)}
@@ -296,6 +322,13 @@ export async function render(el, { params }) {
         ${isLast ? html`<button type="button" data-act="continue">${raw(IC.next)}<span>${t('ax.continue')}</span></button>` : ''}
         ${af ? html`<button type="button" data-act="builder">${icon('builder')}<span>${t('ai.toBuilder')}</span></button>` : ''}
       </div></article>`;
+  }
+  function routeLabel(m) {
+    const provider = m.route?.provider || m.provider; const model = m.route?.model || m.model;
+    if (!provider) return '';
+    const name = { gemini: 'Gemini', groq: 'Groq', openrouter: 'OpenRouter', openai: 'OpenAI', ollama_local: 'Ollama', ollama_hosted: 'AF Ollama' }[provider] || provider;
+    const where = provider === 'ollama_local' ? t('ax4.onDevice') : m.route?.source === 'byok' ? t('ax4.ownKey') : '';
+    return html`<p class="ax-route" title="${t('ax4.routeTitle')}">${raw(IC.chip)}<span>${name}${model ? ' · ' + model : ''}${where ? ' · ' + where : ''}${m.route?.fallback_from ? ' · ' + t('ax4.insteadOf', { p: m.route.fallback_from }) : ''}</span></p>`;
   }
   function sourcesHtml(src) {
     const items = (src?.items || []).map((x) => ({ title: String(x?.title || '').slice(0, 120), url: safeSourceUrl(x?.url) })).filter((x) => x.url);
@@ -356,7 +389,8 @@ export async function render(el, { params }) {
   async function loadConversation() {
     if (!conversationId) { messages = []; paint(); return; }
     body.innerHTML = '<div class="ax-loading"><div class="af-skel af-skel-row"></div><div class="af-skel af-skel-row"></div></div>';
-    let { data, error } = await supabase.from('ai_messages').select('id,role,content,saved,created_at,sources').eq('conversation_id', conversationId).order('id');
+    let { data, error } = await supabase.from('ai_messages').select('id,role,content,saved,created_at,sources,provider,model').eq('conversation_id', conversationId).order('id');
+    if (error && /provider|model/.test(error.message || '')) ({ data, error } = await supabase.from('ai_messages').select('id,role,content,saved,created_at,sources').eq('conversation_id', conversationId).order('id'));
     if (error && /sources/.test(error.message || '')) ({ data, error } = await supabase.from('ai_messages').select('id,role,content,saved,created_at').eq('conversation_id', conversationId).order('id'));
     if (error || !data) { body.innerHTML = String(html`<div class="ax-empty"><h2>${t('errors.not_found')}</h2><p><a class="af-link" href="#/ai">${t('ax.newChat')}</a></p></div>`); return; }
     messages = data; paint();
@@ -407,8 +441,26 @@ export async function render(el, { params }) {
       if (regen && !ephemeral && conversationId) payload.regenerate = true;
       if (ephemeral) payload.history = messages.slice(0, -1).slice(-12).map((m) => ({ role: m.role, content: String(m.content).slice(0, 8000) }));
       payload.request_id = requestId;
-      const res = await callFunction('ai-chat', payload);
+      // Phase 4.1: the user's local model (Ollama) or the AF STUDIO server (which routes between cloud providers)
+      const loc = getLocal(uidMe);
+      const tier = classify({ mode: usedMode, outputType: usedType, message: q, historyChars: snapshot.reduce((n, m) => n + String(m.content || '').length, 0), web: payload.web });
+      const target = chooseTarget({ routing: aiRouting.routing, localReady: isReady(loc), tier, web: payload.web, mode: usedMode });
+      if (target.target === 'none') throw Object.assign(new Error(target.reason), { code: target.reason });
+      let res;
+      if (target.target === 'local') {
+        try { res = await runLocal(payload, loc); }
+        catch (le) {
+          if (!String(le.code || '').startsWith('local_') || aiRouting.routing !== 'auto' || !aiRouting.allow_fallback) throw le;
+          $('[data-stream]', body)?.remove(); typing();
+          toast(t('ax4.localFallback') + ' [' + t('ax4.err.' + le.code) + ']', 'info', 7000);
+          res = await callFunction('ai-chat', payload);
+        }
+      } else res = await callFunction('ai-chat', payload);
       lastFailed = null;
+      if (res.route?.downgraded) toast(t('ax4.downgraded'), 'info', 8000);
+      if (res.route?.fallback_from) toast(t('ax4.fallbackUsed', { from: res.route.fallback_from, to: res.route.provider }), 'info', 7000);
+      if (payload.web && res.route && !res.route.web_capable && res.route.source !== 'local') toast(t('ax4.noWebProvider'), 'info', 7000);
+      if (target.reason === 'local_no_web' && payload.web) toast(t('ax4.noWebLocal'), 'info', 7000);
       const status = saveStatus(res);
       if (res.quota) setUsage(res.quota); else fetchUsage();
       const srcMeta = res.web && (res.web.sources?.length || res.web.queries?.length) ? { items: res.web.sources || [], queries: res.web.queries || [] } : null;
@@ -418,20 +470,21 @@ export async function render(el, { params }) {
       if (status === 'not_saved') {
         // the answer is shown, but honestly marked: it is NOT in the history
         if (res.conversation_id && !conversationId) { conversationId = res.conversation_id; history.replaceState(null, '', '#/ai/' + conversationId); }
-        messages = [...messages, { role: 'assistant', content: res.reply, truncated: res.truncated, sources: srcMeta, unsaved: true }];
+        messages = [...messages, { role: 'assistant', content: res.reply, truncated: res.truncated, sources: srcMeta, unsaved: true, route: res.route }];
         messages[messages.length - 2].unsaved = true;
         paint(); toast(t('ax.notSaved'), 'err', 12000);
       } else if (res.ephemeral || !res.conversation_id) {
-        messages = [...messages, { role: 'assistant', content: res.reply, truncated: res.truncated, sources: srcMeta }];
+        messages = [...messages, { role: 'assistant', content: res.reply, truncated: res.truncated, sources: srcMeta, route: res.route }];
         paint();
       } else {
         if (status === 'kept_old') toast(t('ax.keptOld'), 'info', 9000);
         const isNew = !conversationId;
         conversationId = res.conversation_id;
         if (isNew) history.replaceState(null, '', '#/ai/' + conversationId);
-        const { data } = await supabase.from('ai_messages').select('id,role,content,saved').eq('conversation_id', conversationId).order('id');
+        let { data, error: lErr } = await supabase.from('ai_messages').select('id,role,content,saved,provider,model').eq('conversation_id', conversationId).order('id');
+        if (lErr) ({ data } = await supabase.from('ai_messages').select('id,role,content,saved').eq('conversation_id', conversationId).order('id'));
         messages = data && data.length ? data : [...messages, { role: 'assistant', content: res.reply }];
-        if (messages.length) { const last = messages[messages.length - 1]; if (res.truncated) last.truncated = true; if (srcMeta) last.sources = srcMeta; }
+        if (messages.length) { const last = messages[messages.length - 1]; if (res.truncated) last.truncated = true; if (srcMeta) last.sources = srcMeta; if (res.route) last.route = res.route; }
         paint(); loadList();
       }
     } catch (e) {
@@ -449,13 +502,35 @@ export async function render(el, { params }) {
       messages = snapshot;
       if (regen && conversationId && !ephemeral) loadConversation(); // the previous answer is still on the server
 
+      $('[data-stream]', body)?.remove();
       const known = ['ai_disabled', 'ai_not_configured', 'daily_limit', 'rate_limited', 'provider_busy', 'provider_quota', 'provider_error', 'provider_timeout', 'too_long', 'network', 'server_config', 'bad_output_type', 'bad_scope', 'bad_mode'];
-      const key = known.includes(code) ? (code.startsWith('bad_') ? 'ax.err.' + code : 'errors.' + code) : 'errors.generic';
+      const AX4 = ['no_provider', 'no_vision_provider', 'no_credits', 'budget_exhausted', 'no_price', 'provider_auth', 'provider_model', 'provider_context', 'provider_network',
+        'local_offline', 'local_no_vision', 'local_unreachable', 'local_timeout', 'local_aborted', 'local_bad_url', 'local_no_model', 'local_model_missing', 'local_model_error', 'local_http', 'local_empty'];
+      const key = AX4.includes(code) ? 'ax4.err.' + code : known.includes(code) ? (code.startsWith('bad_') ? 'ax.err.' + code : 'errors.' + code) : 'errors.generic';
+      const alt = e.details?.alternatives && ['no_provider', 'daily_limit', 'no_vision_provider', 'provider_quota', 'no_credits', 'budget_exhausted'].includes(code) ? ' ' + t('ax4.alternatives') : '';
       const tech = key === 'errors.generic' || key === 'errors.server_config' || ((code === 'provider_busy' || code === 'provider_error' || code === 'provider_quota') && e.detail) ? ` [${e.status || ''} ${code}${e.detail ? ': ' + e.detail : ''}]` : '';
       if (e.details?.quota) setUsage(e.details.quota); else if (['daily_limit', 'rate_limited', 'ai_disabled'].includes(code)) fetchUsage();
-      toast(t(key, { limit: e.details?.limit || '' }) + tech + (e.details?.refunded ? ' ' + t('usage.refunded') : '') + (lastFailed ? ' ' + t('ax.networkRetry') : ''), 'err', code === 'rate_limited' ? 5000 : 12000);
+      toast(t(key, { limit: e.details?.limit || '' }) + tech + alt + (e.details?.refunded ? ' ' + t('usage.refunded') : '') + (lastFailed ? ' ' + t('ax.networkRetry') : ''), 'err', code === 'rate_limited' ? 5000 : 12000);
       ta.value = q; autosize(); paint(); // the question is never lost
     } finally { busy = false; sendBtn.disabled = !!blocked; ta.focus(); }
+  }
+  /** Local model: the server prepares instructions + history + context, the browser streams from Ollama, the server stores it. */
+  async function runLocal(payload, loc) {
+    const prep = await callFunction('ai-chat', { ...payload, action: 'prepare' });
+    $('[data-typing]', body)?.remove();
+    body.insertAdjacentHTML('beforeend', String(html`<article class="ax-msg ax-msg--ai" data-stream><div class="ax-answer af-md"><div class="ax-typing"><i></i><i></i><i></i></div></div>
+      <p class="ax-route">${raw(IC.chip)}<span>Ollama · ${loc.model} · ${t('ax4.onDevice')}</span></p></article>`));
+    const box = $('[data-stream] .ax-answer', body);
+    const out = await localChat({ url: loc.url, model: loc.model, messages: prep.messages, temperature: prep.temperature, maxTokens: prep.max_tokens, timeoutSec: loc.timeout,
+      onToken: (txt) => { if (box && txt) { box.innerHTML = String(renderAnswer(txt, { t }).html); body.scrollTop = body.scrollHeight; } } });
+    const route = { source: 'local', provider: 'ollama_local', model: loc.model };
+    try {
+      const res = await callFunction('ai-chat', { ...payload, action: 'store_local', reply: out.text, model: loc.model, tokens_in: out.tokensIn, tokens_out: out.tokensOut });
+      return { ...res, truncated: res.truncated || out.truncated, route };
+    } catch (_) {
+      // the answer exists — it is shown, honestly marked as not saved
+      return { reply: out.text, truncated: out.truncated, saved: false, save_error: 'messages_insert_failed', conversation_id: null, ephemeral: false, route };
+    } finally { $('[data-stream]', body)?.remove(); }
   }
   function regenerate() {
     const ai = lastAssistant(); if (ai < 1 || busy) return;

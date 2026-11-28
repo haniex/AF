@@ -951,3 +951,58 @@ test('Phase 3 routes: every workspace page is routed; old order links keep worki
   const h = readFileSync(join(ROOT, 'index.html'), 'utf8');
   assert.ok(h.indexOf('css/ws3.css') > h.indexOf('css/workspace.css'), 'workspace layer after the Phase 2 layer');
 });
+
+
+// =====================================================================
+// Phase 4.1 — zero-budget AI infrastructure
+// =====================================================================
+const OL = await import('../js/core/ollama.js');
+const AR = await import('../js/core/ai-router.js');
+
+test('Phase 4.1 local AI: only loopback addresses, model list, thinking tags', () => {
+  assert.equal(OL.normalizeUrl('http://localhost:11434/'), 'http://localhost:11434');
+  assert.equal(OL.normalizeUrl('http://127.0.0.1:8080'), 'http://127.0.0.1:8080');
+  for (const bad of ['http://evil.com:11434', 'http://localhost.evil.com', 'http://192.168.1.5:11434', 'http://localhost:11434/api', 'javascript:alert(1)', 'http://localhost:99999'])
+    assert.equal(OL.normalizeUrl(bad), null, bad);
+  const m = OL.parseModels({ models: [{ name: 'qwen2.5:7b', size: 4.7e9, details: { family: 'qwen2', parameter_size: '7.6B', quantization_level: 'Q4_K_M' } }, { name: 'llava:7b', details: { families: ['llama', 'clip'] } }] });
+  assert.deepEqual(m.map((x) => [x.name, x.family, x.vision]), [['llava:7b', 'Llama', true], ['qwen2.5:7b', 'Qwen', false]]);
+  assert.equal(OL.stripThinking('<think>plan</think>\nAnswer'), 'Answer');
+  const src = readFileSync(join(ROOT, 'js/core/ollama.js'), 'utf8');
+  assert.ok(!/apiKey|api_key|Authorization/.test(src), 'no keys in the local client');
+});
+
+test('Phase 4.1 browser router: local only when allowed, never for images, honest when offline', () => {
+  assert.equal(AR.classify({ mode: 'chat', message: 'Привет' }), 'simple');
+  assert.equal(AR.classify({ mode: 'create', outputType: 'code', message: 'x' }), 'complex');
+  assert.equal(AR.chooseTarget({ routing: 'auto', localReady: true, tier: 'simple' }).target, 'local');
+  assert.equal(AR.chooseTarget({ routing: 'auto', localReady: true, tier: 'complex' }).target, 'server');
+  assert.equal(AR.chooseTarget({ routing: 'auto', localReady: true, tier: 'simple', web: true }).target, 'server');
+  assert.equal(AR.chooseTarget({ routing: 'local', localReady: false }).target, 'none', 'never silently to the cloud');
+  assert.equal(AR.chooseTarget({ routing: 'local', localReady: true, mode: 'moodboard' }).reason, 'local_no_vision');
+  assert.equal(AR.chooseTarget({ routing: 'platform', localReady: true, tier: 'simple' }).target, 'server');
+  const srv = readFileSync(join(ROOT, 'supabase/functions/_shared/ai-router.ts'), 'utf8');
+  assert.ok(srv.includes("if (o.mode === 'chat' && !o.web && len <= r.simple_max_chars && hist <= 4000) return 'simple';"), 'browser classify mirrors the server');
+});
+
+test('Phase 4.1 cost protection: server-only keys, encrypted BYOK, atomic credits, no paid fallback', () => {
+  const sql = readFileSync(join(ROOT, 'supabase/migrations/20261128000003_ai_infra.sql'), 'utf8');
+  assert.ok(!/create policy [^\n]* on public\.ai_user_keys/.test(sql), 'ai_user_keys has no policy → not readable from the browser');
+  assert.ok(sql.includes("on conflict (request_id, kind) where request_id is not null do nothing") && sql.includes('credits >= p_amount'), 'credits: once per request, never below zero');
+  assert.ok(sql.includes('spent_usd + p_amount <= p_limit'), 'budget reservation is atomic');
+  assert.ok(sql.includes('not exists (select 1 from public.ai_providers where paid) as nothing_paid_by_default'));
+  const fn = readFileSync(join(ROOT, 'supabase/functions/ai-chat/index.ts'), 'utf8');
+  assert.ok(fn.includes("db.rpc('ai_credit_spend'") && fn.includes("db.rpc('ai_budget_reserve'") && fn.includes("db.rpc('ai_credit_refund'"));
+  assert.ok(fn.includes('const reservePlatform = async') && fn.includes('if (platformReserved) await refund(db, uid, day);'), 'daily allowance only for platform calls, refunded on failure');
+  assert.ok(fn.includes("encryptKey(key, uid + ':' + provider, secret)") && !/ciphertext[^\n]*return \[\{/.test(fn), 'keys are encrypted and never returned');
+  const router = readFileSync(join(ROOT, 'supabase/functions/_shared/ai-router.ts'), 'utf8');
+  assert.ok(router.includes('list = list.filter((c, i) => !c.paid || i === 0);'), 'paid model only as the first choice');
+  for (const f of ['js/views/ai-providers.js', 'js/views/ai.js', 'js/core/ollama.js']) {
+    const s = readFileSync(join(ROOT, f), 'utf8');
+    assert.ok(!/(localStorage|sessionStorage)\.setItem\([^)]*(api_?key|apikey|secret|token|body\.key)/i.test(s), f + ': API keys are never put into browser storage');
+  }
+  const h = readFileSync(join(ROOT, 'index.html'), 'utf8');
+  const csp = /connect-src ([^;]+);/.exec(h)[1];
+  assert.ok(csp.includes('http://localhost:*') && !/(^|\s)http:(\s|$)|\bhttp:\/\/\*/.test(csp), 'only loopback http is allowed for Ollama');
+  const dash = readFileSync(join(ROOT, 'supabase/dashboard/ai-chat.ts'), 'utf8');
+  assert.ok(dash.includes('export function planRoute') && dash.includes('export async function callOpenAI'), 'dashboard copy contains the router and adapters');
+});

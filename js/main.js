@@ -21,6 +21,7 @@ const ROUTES = [
   ['/services', () => import('./views/services.js'), 'nav.services'],
   ['/ai', () => import('./views/ai.js'), 'nav.assistant'],
   ['/ai/:id', () => import('./views/ai.js'), 'nav.assistant'],
+  ['/ai-settings', () => import('./views/ai-providers.js'), 'nav.aiSettings'],
   ['/documents', () => import('./views/ws-library.js').then((m) => ({ render: m.renderDocuments })), 'nav.documents'],
   ['/documents/:id', () => import('./views/ws-doc.js'), 'nav.documents'],
   ['/tasks', () => import('./views/ws-tasks.js'), 'nav.tasks'],

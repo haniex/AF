@@ -49,6 +49,7 @@ export const NAV = [
     { path: '/trash', key: 'trash', icon: 'trash' },
   ] },
   { id: 'studio', group: 'nav.studio', side: false, parent: '/studio', items: [
+    { path: '/ai-settings', key: 'aiSettings', icon: 'ai' },
     { path: '/orders', key: 'orders', icon: 'portfolio' },
     { path: '/orders/files', key: 'orderFiles', icon: 'files' },
     { path: '/portfolio', key: 'portfolio', icon: 'portfolio' },

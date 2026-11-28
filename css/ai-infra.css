@@ -1,0 +1,101 @@
+/* =====================================================================
+   AF STUDIO Phase 4.1 — AI models & providers page, AF AI route chip/labels, AF Admin AI tables.
+   Shared tokens only (css/tokens.css).
+   ===================================================================== */
+.ai4 { display: grid; gap: var(--s-32); max-width: 920px; }
+.ai4-status { display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap: 1px; overflow: hidden; border: 1px solid var(--line); border-radius: var(--r-12); background: var(--line); }
+.ai4-pill { display: flex; align-items: center; gap: var(--s-12); padding: var(--s-12) var(--s-16); background: var(--surface); }
+.ai4-pill > i { flex: none; width: 8px; height: 8px; border-radius: 50%; background: var(--text-3); }
+.ai4-pill.is-ok > i { background: var(--ok); }
+.ai4-pill > span { display: grid; min-width: 0; line-height: 1.35; }
+.ai4-pill b { font-size: var(--fs-13); font-weight: 500; }
+.ai4-pill small { font-size: var(--fs-12); color: var(--text-3); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ai4-pill.is-meter { display: grid; gap: 6px; }
+.ai4-bar { display: block; height: 4px; border-radius: var(--r-full); background: var(--bg-3); overflow: hidden; }
+.ai4-bar i { display: block; width: var(--p, 0%); height: 100%; background: var(--accent); }
+.ai4-sec > header { margin-bottom: var(--s-12); padding-bottom: var(--s-8); border-bottom: 1px solid var(--line); }
+.ai4-sec > header h3 { font-size: var(--fs-16); font-weight: 600; }
+.ai4-sec > header p { margin-top: 2px; font-size: var(--fs-13); color: var(--text-2); }
+.ai4-modes { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: var(--s-8); margin-bottom: var(--s-12); }
+.ai4-mode { position: relative; display: grid; align-content: start; gap: 4px; padding: var(--s-12); border: 1px solid var(--line); border-radius: var(--r-8); background: var(--surface); cursor: pointer; transition: border-color var(--dur), background var(--dur); }
+.ai4-mode input { position: absolute; opacity: 0; pointer-events: none; }
+.ai4-mode b { font-size: var(--fs-13); font-weight: 600; }
+.ai4-mode small { font-size: var(--fs-12); line-height: 1.45; color: var(--text-2); }
+.ai4-mode:hover { border-color: var(--line-2); }
+.ai4-mode.is-on { border-color: var(--accent); background: var(--accent-soft); }
+.ai4-mode:has(input:focus-visible) { outline: 2px solid var(--accent); outline-offset: 2px; }
+.ai4-rows { display: grid; }
+.ai4-rows .af-switch > span, .ai4-field > span { display: grid; gap: 2px; }
+.ai4-rows .af-switch small, .ai4-field small { font-size: var(--fs-12); color: var(--text-3); }
+.ai4-field { display: flex; align-items: center; justify-content: space-between; gap: var(--s-16); min-height: 48px; padding: var(--s-8) 0; border-top: 1px solid var(--line); font-size: var(--fs-14); }
+.ai4-field--row .af-row { flex-wrap: nowrap; }
+.ai4-field--inline { min-height: 0; border: 0; padding: 0; gap: var(--s-8); font-size: var(--fs-13); }
+.ai4-url { width: 260px; font-family: var(--mono); font-size: var(--fs-13); }
+.ai4-conn { margin: var(--s-4) 0; padding: var(--s-8) var(--s-12); border-radius: var(--r-6); background: var(--bg-2); font-size: var(--fs-13); color: var(--text-2); }
+.ai4-conn.is-ok { color: var(--ok); }
+.ai4-conn.is-err { color: var(--err); }
+.ai4-models { display: grid; gap: 2px; margin-top: var(--s-16); }
+.ai4-model { display: flex; align-items: center; gap: var(--s-12); padding: var(--s-8) var(--s-12); border: 1px solid var(--line); border-radius: var(--r-6); cursor: pointer; }
+.ai4-model input { accent-color: var(--accent); }
+.ai4-model span { display: grid; min-width: 0; }
+.ai4-model b { font: 500 var(--fs-13) var(--mono); }
+.ai4-model small { font-size: var(--fs-12); color: var(--text-3); }
+.ai4-model.is-on { border-color: var(--accent); background: var(--accent-soft); }
+.ai4-acts { justify-content: space-between; margin-top: var(--s-8); }
+.ai4-try { margin: var(--s-8) 0 0; padding: var(--s-12); border-radius: var(--r-6); background: var(--bg-2); font: var(--fs-13)/1.55 var(--font); white-space: pre-wrap; color: var(--text); }
+.ai4-help { margin-top: var(--s-16); border: 1px solid var(--line); border-radius: var(--r-8); padding: var(--s-12) var(--s-16); font-size: var(--fs-13); color: var(--text-2); }
+.ai4-help summary { cursor: pointer; font-weight: 500; color: var(--text); }
+.ai4-help ol { display: grid; gap: var(--s-12); margin-top: var(--s-12); padding-left: 1.2em; list-style: decimal; }
+.ai4-help pre { margin-top: 6px; padding: var(--s-8) var(--s-12); border-radius: var(--r-6); background: var(--bg-2); font: var(--fs-12)/1.6 var(--mono); color: var(--text); overflow-x: auto; white-space: pre; }
+.ai4-plan { display: flex; flex-wrap: wrap; gap: 4px var(--s-16); margin-bottom: var(--s-12); font-size: var(--fs-13); color: var(--text-2); }
+.ai4-plan b { color: var(--text); font-weight: 600; }
+.ai4-dot { flex: none; width: 8px; height: 8px; margin: 0 var(--s-8); border-radius: 50%; background: var(--text-3); }
+.ai4-dot.is-ok { background: var(--ok); } .ai4-dot.is-warn { background: var(--warn); } .ai4-dot.is-err { background: var(--err); }
+.ai4-tag { margin-left: 6px; padding: 1px 6px; border-radius: var(--r-4); background: var(--bg-3); font-size: var(--fs-12); font-style: normal; font-weight: 500; color: var(--text-2); }
+.ai4-tag.is-free { background: var(--st-done-bg); color: var(--st-done); }
+.ai4-key .wx-btn, .ai4-prov .wx-btn { flex: none; }
+.ai4-warn { display: flex; align-items: flex-start; gap: var(--s-8); margin-bottom: var(--s-12); padding: var(--s-12); border-radius: var(--r-8); background: var(--st-awaiting-bg); font-size: var(--fs-13); line-height: 1.5; color: var(--text); }
+.ai4-warn svg { width: 16px; height: 16px; flex: none; margin-top: 2px; color: var(--st-awaiting); }
+.ai4-small { font-size: var(--fs-12); }
+.ai4-table td small { color: var(--text-3); }
+.ai4-ok { color: var(--ok); font-weight: 500; }
+.ai4-errt { color: var(--err); font-size: var(--fs-12); }
+
+/* AF AI: composer chip and answer label */
+.ax-route-chip { display: inline-flex; align-items: center; gap: 6px; height: 30px; max-width: 240px; padding: 0 var(--s-8); border-radius: var(--r-6); font-size: var(--fs-12); color: var(--text-3); white-space: nowrap; transition: background var(--dur), color var(--dur); }
+.ax-route-chip span { overflow: hidden; text-overflow: ellipsis; }
+.ax-route-chip svg { width: 15px; height: 15px; flex: none; }
+.ax-route-chip:hover { background: var(--hover); color: var(--text); }
+.ax-route-chip.is-warn { color: var(--err); }
+.ax-route { display: flex; align-items: center; gap: 6px; margin-top: var(--s-8); font-size: var(--fs-12); color: var(--text-3); }
+.ax-route svg { width: 13px; height: 13px; flex: none; }
+.sc-link-row { display: flex; align-items: center; gap: var(--s-12); margin: var(--s-12) 0; padding: var(--s-12); border: 1px solid var(--line); border-radius: var(--r-8); color: var(--text); }
+.sc-link-row:hover { border-color: var(--line-2); background: var(--hover); }
+.sc-link-row > span { flex: 1; display: grid; line-height: 1.35; }
+.sc-link-row small { font-size: var(--fs-12); color: var(--text-3); }
+.sc-link-row svg { width: 18px; height: 18px; flex: none; color: var(--text-2); }
+
+/* AF Admin */
+.ai4a { display: grid; gap: var(--s-16); }
+.ai4a-sec { display: grid; gap: var(--s-12); }
+.ai4a-head p { font-size: var(--fs-13); }
+.ai4a-prov { display: grid; gap: var(--s-8); padding: var(--s-12) 0; border-top: 1px solid var(--line); }
+.ai4a-prov__head { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s-8) var(--s-16); }
+.ai4a-prov__head b { font-size: var(--fs-14); }
+.ai4a-num { display: inline-flex; align-items: center; gap: 6px; font-size: var(--fs-12); color: var(--text-2); }
+.ai4a-num input { width: 84px; height: 28px; padding: 0 6px; border: 1px solid var(--line); border-radius: var(--r-4); background: var(--bg); color: var(--text); }
+.ai4a-models .af-input { min-height: 28px; padding: 3px 6px; font-size: var(--fs-12); }
+.ai4a-models td:nth-child(2) .af-input { min-width: 220px; font-family: var(--mono); }
+.ai4a-price { width: 96px; }
+.ai4a-acts { flex-wrap: wrap; gap: var(--s-8); }
+.ai4a-out { flex: 1; min-width: 200px; font-size: var(--fs-12); color: var(--text-2); }
+.ai4a-total { margin-top: var(--s-8); font-size: var(--fs-13); font-weight: 500; }
+
+@media (max-width: 860px) {
+  .ai4-modes { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .ai4-field { flex-direction: column; align-items: stretch; }
+  .ai4-url { width: 100%; }
+  .ax-route-chip { max-width: 120px; }
+}
+
+.ai4a .ws-select { height: 28px; padding: 0 var(--s-8); border-radius: var(--r-6); border: 1px solid var(--line); background: var(--bg); color: var(--text); font-size: var(--fs-12); }
