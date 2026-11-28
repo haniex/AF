@@ -21,17 +21,33 @@ export function normalizeUsage(raw) {
   if (!raw || typeof raw !== 'object' || !raw.daily || typeof raw.daily !== 'object') return null;
   const d = raw.daily; const m = raw.minute && typeof raw.minute === 'object' ? raw.minute : null;
   const dLimit = int(d.limit); const dUsed = int(d.used);
+  const unlimited = d.unlimited === true;
   const daily = {
-    used: dUsed, limit: dLimit, remaining: int(d.remaining, Math.max(dLimit - dUsed, 0)),
-    percent: Math.min(100, int(d.percent, dLimit ? Math.round((dUsed / dLimit) * 100) : 100)),
+    used: dUsed, limit: dLimit, remaining: unlimited ? null : int(d.remaining, Math.max(dLimit - dUsed, 0)),
+    percent: unlimited ? 0 : Math.min(100, int(d.percent, dLimit ? Math.round((dUsed / dLimit) * 100) : 100)),
     reset_at: typeof d.reset_at === 'string' && !Number.isNaN(Date.parse(d.reset_at)) ? d.reset_at : null,
+    unlimited,
   };
+  // Phase 4.2: percentages (server value when present, else from the server counters); used + left = 100
+  const pu = unlimited ? 0 : usedPercent(dUsed, dLimit, d.percent_used);
+  daily.percent_used = pu; daily.percent_left = unlimited ? 100 : Math.round((100 - pu) * 10) / 10;
   const minute = m ? {
     used: int(m.used), limit: int(m.limit), remaining: int(m.remaining), retry_after: int(m.retry_after),
     reset_in: int(m.reset_in), window_seconds: int(m.window_seconds, 60) || 60,
   } : null;
   return { enabled: raw.enabled !== false, web_search: raw.web_search !== false, daily, minute };
 }
+
+/** Used share of the daily platform quota in % with one decimal (0 limit = nothing available = 100 %). */
+export function usedPercent(used, limit, serverValue) {
+  const sv = Number(serverValue);
+  if (serverValue != null && Number.isFinite(sv)) return Math.min(100, Math.max(0, Math.round(sv * 10) / 10));
+  const l = Number(limit) || 0; const u = Math.max(0, Number(used) || 0);
+  if (l <= 0) return 100;
+  return Math.min(100, Math.round((u / l) * 1000) / 10);
+}
+/** "80 %" / "33,3 %" — no trailing ",0". */
+export const fmtPct = (v, lang = 'ru') => { const n = Math.round(Number(v) * 10) / 10; const s = Number.isInteger(n) ? String(n) : n.toFixed(1); return (lang === 'ru' ? s.replace('.', ',') : s) + '%'; };
 
 /** Visual level for a percentage / remaining value. */
 export function usageLevel(percent, remaining = null) {

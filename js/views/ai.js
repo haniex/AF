@@ -19,6 +19,8 @@ import { takeAiLaunch } from '../core/launch.js';
 import { getLocal, isReady, chat as localChat } from '../core/ollama.js';
 import { classify, chooseTarget } from '../core/ai-router.js';
 import { OUTPUT_TYPES, SCOPES, AF_ONLY, groupByDate, filterConversations, effectiveScope, safeSourceUrl, requestIdFor, UNCERTAIN_ERRORS, saveStatus } from '../core/ai-chat-utils.js';
+import { LEVELS, TASK_SPECIALISTS, AX5_ICONS, openModelPicker, openLevelPicker, loadModels, findModel, selectionLabel, lastSelection, rememberSelection, lastLevel, rememberLevel,
+  createTray, pickWorkspaceFiles, mountTask, providerName, specIcon, ATTACH_ACCEPT } from '../components/ai-tools.js';
 
 export { OUTPUT_TYPES, groupByDate, filterConversations, effectiveScope };
 
@@ -57,6 +59,12 @@ export async function render(el, { params }) {
   // Phase 4.1: where answers come from (account setting ai_user_settings + this device's local model)
   let aiRouting = { routing: 'auto', allow_fallback: true };
   const uidMe = auth.user.id;
+  // Phase 4.2: model chosen by hand (kept per conversation), reasoning level, specialist, attachments
+  let selection = conversationId ? { source: 'auto' } : lastSelection();
+  let level = lastLevel('normal');
+  let specialist = 'general';
+  let stopped = null; let localAbort = null;
+  const taskUnmounts = new Map();
   if (!conversationId) { mode = ['chat', 'brief', 'estimate'].includes(prefs.default_mode) ? prefs.default_mode : 'chat'; outputType = null; }
 
   el.innerHTML = String(html`
@@ -83,15 +91,19 @@ export async function render(el, { params }) {
       <div class="ax-body" data-body aria-live="polite"></div>
       <form class="ax-compose" data-form>
         <div class="ax-gate" data-gate hidden role="status" aria-live="polite"></div>
-        <div class="ax-box">
+        <div class="ax-box" data-drop>
+          <div class="ax-tray" data-tray hidden></div>
           <textarea name="q" rows="1" maxlength="4000" placeholder="${t('ax.placeholder')}" aria-label="${t('ax.placeholder')}"></textarea>
+          <input type="file" data-file multiple accept="${ATTACH_ACCEPT}" hidden />
           <div class="ax-box__bar">
-            <button type="button" class="ax-ib ax-plus" data-plus aria-label="${t('ax.createMenu')}" aria-haspopup="menu" title="${t('ax.createMenu')}">${raw(IC.plus)}</button>
+            <button type="button" class="ax-ib ax-plus" data-plus aria-label="${t('ax5.plus')}" aria-haspopup="menu" title="${t('ax5.plus')}">${raw(IC.plus)}</button>
             <span data-mode-chip></span>
             <button type="button" class="ax-ctx" data-ctx></button>
+            <button type="button" class="ax-pick" data-model aria-haspopup="dialog" title="${t('ax5.pickModel')}"></button>
+            <button type="button" class="ax-pick ax-pick--lvl" data-level aria-haspopup="menu" title="${t('ax5.level')}"></button>
             <button type="button" class="ax-web" data-web aria-pressed="false">${raw(IC.globe)}<span>${t('ax.web')}</span></button>
-            <a class="ax-route-chip" href="#/ai-settings" data-route-chip title="${t('ax4.routeChipHint')}"></a>
             <span class="ax-grow"></span>
+            <button type="button" class="ax-send ax-stop" data-stop hidden aria-label="${t('ax5.stop')}" title="${t('ax5.stop')}">${AX5_ICONS.stop}</button>
             <button type="submit" class="ax-send" aria-label="${t('common.send')}">${icon('send')}</button>
           </div>
         </div>
@@ -102,7 +114,9 @@ export async function render(el, { params }) {
   </div>`);
 
   const root = $('.ax', el); const body = $('[data-body]', el); const form = $('[data-form]', el); const ta = $('textarea', form);
-  const sendBtn = $('.ax-send', form); const gate = $('[data-gate]', el); const menu = $('[data-menu]', el);
+  const sendBtn = $('.ax-send[type=submit]', form); const gate = $('[data-gate]', el); const menu = $('[data-menu]', el);
+  const stopBtn = $('[data-stop]', form); const fileInput = $('[data-file]', form);
+  const tray = createTray($('[data-tray]', form), { onChange: () => paintPickers() });
   const cleanups = [];
 
   // ---------------------------------------------------------------- popover menu
@@ -162,23 +176,59 @@ export async function render(el, { params }) {
     toast(t('ax.scopeSaved', { scope: t('ax.scope.' + next) }), 'ok', 2200);
   }
   $('[data-ctx]', el).addEventListener('click', () => setScope(scope === 'general' ? 'af_studio' : 'general'));
-  // ---------------------------------------------------------------- Phase 4.1: model chip (route) in the composer
-  function paintRouteChip() {
-    const c = $('[data-route-chip]', el); if (!c) return;
+  // ---------------------------------------------------------------- Phase 4.2: model + reasoning selectors in the composer
+  function paintPickers() {
+    const mb = $('[data-model]', el); const lb = $('[data-level]', el); if (!mb) return;
     const loc = getLocal(uidMe);
-    const r = aiRouting.routing;
-    const label = r === 'local' ? (isReady(loc) ? t('ax4.chip.local', { model: loc.model }) : t('ax4.chip.localOff'))
-      : r === 'auto' ? (isReady(loc) ? t('ax4.chip.autoLocal', { model: loc.model }) : t('ax4.chip.auto'))
-      : t('ax4.chip.' + r);
-    c.innerHTML = String(html`${raw(IC.chip)}<span>${label}</span>`);
-    c.classList.toggle('is-warn', r === 'local' && !isReady(loc));
+    const m = findModel(selection);
+    let label = selectionLabel(selection);
+    if (selection.source === 'auto') label = aiRouting.routing === 'local' ? (isReady(loc) ? loc.model : t('ax4.chip.localOff')) : t('ax5.auto');
+    const warn = selection.source !== 'auto' && (!m && selection.source !== 'local' ? !!cachedOk() : m && m.availability && m.availability !== 'available');
+    mb.innerHTML = String(html`${raw(IC.chip)}<span>${label}</span>${m && m.cost ? html`<em class="mp-cost mp-cost--${m.cost}">${t('ax5.costShort.' + m.cost)}</em>` : ''}`);
+    mb.classList.toggle('is-warn', !!warn);
+    mb.title = warn ? t('ax5.modelGone') : selection.source === 'auto' ? t('ax5.autoHint') : `${providerName(selection.provider || 'ollama_local')} · ${selection.model}`;
+    const supports = selection.source === 'auto' || (m && m.reasoning);
+    lb.innerHTML = String(html`${AX5_ICONS.brain}<span>${t('ax5.lvl.' + level)}</span>`);
+    lb.classList.toggle('is-muted', !supports);
+    lb.title = supports ? t('ax5.lvlHint.' + level) : t('ax5.lvlNone');
   }
-  supabase.from('ai_user_settings').select('routing,allow_fallback').eq('user_id', uidMe).maybeSingle()
-    .then(({ data }) => { if (data) aiRouting = data; paintRouteChip(); }, () => paintRouteChip());
-  const onLocalAi = () => paintRouteChip();
+  let catalogReady = false; const cachedOk = () => catalogReady;
+  const paintRouteChip = () => paintPickers();
+  supabase.from('ai_user_settings').select('routing,allow_fallback,reasoning').eq('user_id', uidMe).maybeSingle()
+    .then(({ data }) => { if (data) { aiRouting = data; if (data.reasoning && !localStorage.getItem('af.ai.lvl.' + uidMe)) level = data.reasoning; } paintPickers(); }, () => paintPickers());
+  loadModels().then(() => { catalogReady = true; paintPickers(); });
+  const onLocalAi = () => paintPickers();
   window.addEventListener('af:local-ai', onLocalAi);
   cleanups.push(() => window.removeEventListener('af:local-ai', onLocalAi));
-  paintRouteChip();
+  paintPickers();
+  async function setSelection(sel) {
+    selection = sel; rememberSelection(sel); paintPickers();
+    if (conversationId && !ephemeral) {
+      const { error } = await supabase.from('ai_conversations').update({ model_pref: sel.source === 'auto' || sel.source === 'local' ? (sel.source === 'local' ? sel : null) : sel }).eq('id', conversationId);
+      if (error && !/model_pref/.test(error.message || '')) toast(t('ax4.saveError'), 'err');
+    }
+  }
+  $('[data-model]', el).addEventListener('click', (e) => { e.stopPropagation(); openModelPicker(e.currentTarget, { current: selection, onPick: setSelection, imageOnly: specialist === 'image' }); });
+  $('[data-level]', el).addEventListener('click', (e) => {
+    e.stopPropagation();
+    openLevelPicker(e.currentTarget, { current: level, model: selection.source === 'auto' ? null : findModel(selection), onPick: (l) => {
+      level = l; rememberLevel(l); paintPickers();
+      if (conversationId && !ephemeral) supabase.from('ai_conversations').update({ reasoning: l }).eq('id', conversationId).then(() => {}, () => {});
+    } });
+  });
+  // attachments: file picker, drag & drop, paste
+  fileInput.addEventListener('change', () => { tray.addFiles(fileInput.files); fileInput.value = ''; });
+  const drop = $('[data-drop]', el);
+  drop.addEventListener('dragover', (e) => { if (e.dataTransfer?.types?.includes('Files')) { e.preventDefault(); drop.classList.add('is-drop'); } });
+  drop.addEventListener('dragleave', () => drop.classList.remove('is-drop'));
+  drop.addEventListener('drop', (e) => { if (e.dataTransfer?.files?.length) { e.preventDefault(); drop.classList.remove('is-drop'); tray.addFiles(e.dataTransfer.files); } });
+  ta.addEventListener('paste', (e) => { const fs = [...(e.clipboardData?.files || [])]; if (fs.length) { e.preventDefault(); tray.addFiles(fs); } });
+  stopBtn.addEventListener('click', () => {
+    if (localAbort) localAbort.abort();
+    stopped = { at: Date.now(), conv: conversationId };
+    $('[data-typing]', body)?.remove(); $('[data-stream]', body)?.remove();
+    toast(t('ax5.stopped'), 'info', 5000);
+  });
 
   $('[data-web]', el).addEventListener('click', () => {
     web = !web; try { localStorage.setItem(WEB_KEY, web ? '1' : '0'); } catch (_) { /* noop */ }
@@ -208,6 +258,11 @@ export async function render(el, { params }) {
   // ---------------------------------------------------------------- mode chip & "+" menu
   function paintMode() {
     const chip = $('[data-mode-chip]', el);
+    if (specialist !== 'general') {
+      chip.innerHTML = String(html`<span class="ax-chip ax-chip--sp">${specIcon(specialist)}${t('ax5.sp.' + specialist)}<button type="button" data-chip-x aria-label="${t('ax.resetMode')}">${raw(IC.x)}</button></span>`);
+      $('[data-chip-x]', chip).addEventListener('click', () => setSpecialist('general'));
+      ta.placeholder = t('ax5.ph.' + specialist); paintScope(); return;
+    }
     if (mode === 'chat') chip.innerHTML = '';
     else {
       const label = mode === 'create' ? `${t('ax.create')} · ${t('ax.out.' + (outputType || 'other'))}` : t(mode === 'brief' ? 'ai.modeBrief' : 'ai.modeEstimate');
@@ -218,15 +273,27 @@ export async function render(el, { params }) {
     paintScope();
   }
   function setMode(m, type = null) { mode = m; outputType = m === 'create' ? (OUTPUT_TYPES.includes(type) ? type : 'other') : null; paintMode(); paintEmpty(); ta.focus(); }
+  function setSpecialist(id) {
+    specialist = id; mode = 'chat'; outputType = null;
+    if (id === 'image' && selection.source !== 'auto' && !findModel(selection)?.image_gen) { selection = { source: 'auto' }; }
+    paintMode(); paintEmpty(); paintPickers(); ta.focus();
+  }
   $('[data-plus]', el).addEventListener('click', (e) => {
     e.stopPropagation();
     openMenu(e.currentTarget, [
-      { id: 'c', title: t('ax.create'), items: OUTPUT_TYPES.map((o) => ({ label: t('ax.out.' + o), hint: t('ax.outHint.' + o), active: mode === 'create' && outputType === o, onClick: () => setMode('create', o) })) },
-      { id: 'm', title: t('ax.modes'), items: [
-        { label: t('ai.modeChat'), hint: t('ax.modeChatHint'), active: mode === 'chat', onClick: () => setMode('chat') },
-        { label: t('ai.modeBrief'), hint: t('ax.modeAfHint'), active: mode === 'brief', onClick: () => setMode('brief') },
-        { label: t('ai.modeEstimate'), hint: t('ax.modeAfHint'), active: mode === 'estimate', onClick: () => setMode('estimate') },
+      { id: 'a', title: t('ax5.attachTitle'), items: [
+        { label: t('ax5.upload'), hint: t('ax5.uploadHint'), onClick: () => fileInput.click() },
+        { label: t('ax5.fromFiles'), hint: t('ax5.fromFilesHint'), onClick: async () => { const rows = await pickWorkspaceFiles(); if (rows.length) tray.addExisting(rows); } },
+        { label: t('ax5.analyze'), hint: t('ax5.analyzeHint'), active: specialist === 'general' && tray.count() > 0, onClick: () => { setSpecialist('general'); if (!tray.count()) fileInput.click(); if (!ta.value) { ta.value = t('ax5.analyzePrompt'); autosize(); } } },
       ] },
+      { id: 's', title: t('ax5.createTitle'), items: ['presentation', 'document', 'spreadsheet', 'website', 'image', 'research', 'coding'].map((sp) => ({
+        label: t('ax5.sp.' + sp), hint: t('ax5.spHint.' + sp), active: specialist === sp, onClick: () => setSpecialist(sp) })) },
+      { id: 'm', title: t('ax.modes'), items: [
+        { label: t('ai.modeChat'), hint: t('ax.modeChatHint'), active: mode === 'chat' && specialist === 'general', onClick: () => { specialist = 'general'; setMode('chat'); } },
+        { label: t('ai.modeBrief'), hint: t('ax.modeAfHint'), active: mode === 'brief', onClick: () => { specialist = 'general'; setMode('brief'); } },
+        { label: t('ai.modeEstimate'), hint: t('ax.modeAfHint'), active: mode === 'estimate', onClick: () => { specialist = 'general'; setMode('estimate'); } },
+      ] },
+      { id: 'c', title: t('ax5.textsTitle'), items: OUTPUT_TYPES.map((o) => ({ label: t('ax.out.' + o), hint: t('ax.outHint.' + o), active: mode === 'create' && outputType === o, onClick: () => { specialist = 'general'; setMode('create', o); } })) },
     ]);
   });
 
@@ -303,7 +370,8 @@ export async function render(el, { params }) {
   }
   const lastAssistant = () => { for (let i = messages.length - 1; i >= 0; i--) if (messages[i].role === 'assistant') return i; return -1; };
   function msgHtml(m, i) {
-    if (m.role === 'user') return html`<div class="ax-msg ax-msg--user"><div class="ax-bubble">${m.content}</div></div>`;
+    if (m.role === 'user') return html`<div class="ax-msg ax-msg--user">${(m.attachments || []).length ? html`<div class="ax-atts">${m.attachments.map((x) => html`<a class="at at--ready" href="#/files" title="${x.name}"><span class="at__ext">${String(x.ext || '').toUpperCase().slice(0, 4)}</span><span class="at__name">${x.name}</span></a>`)}</div>` : ''}<div class="ax-bubble">${m.content}</div></div>`;
+    if (m.task_id) return html`<article class="ax-msg ax-msg--ai ax-msg--task" data-i="${i}"><div data-task-mount="${m.task_id}"><div class="af-skel af-skel-row"></div></div></article>`;
     const r = renderAnswer(m.content, { t }); m._blocks = r.blocks;
     const isLast = i === lastAssistant();
     const af = effectiveScope(mode, scope) === 'af_studio';
@@ -326,25 +394,39 @@ export async function render(el, { params }) {
   function routeLabel(m) {
     const provider = m.route?.provider || m.provider; const model = m.route?.model || m.model;
     if (!provider) return '';
-    const name = { gemini: 'Gemini', groq: 'Groq', openrouter: 'OpenRouter', openai: 'OpenAI', ollama_local: 'Ollama', ollama_hosted: 'AF Ollama' }[provider] || provider;
+    const name = providerName(provider);
     const where = provider === 'ollama_local' ? t('ax4.onDevice') : m.route?.source === 'byok' ? t('ax4.ownKey') : '';
-    return html`<p class="ax-route" title="${t('ax4.routeTitle')}">${raw(IC.chip)}<span>${name}${model ? ' · ' + model : ''}${where ? ' · ' + where : ''}${m.route?.fallback_from ? ' · ' + t('ax4.insteadOf', { p: m.route.fallback_from }) : ''}</span></p>`;
+    const rs = m.route?.reasoning; const lv = rs?.level || m.reasoning;
+    const lvTxt = lv ? (rs && (rs.dropped || rs.note === 'no_reasoning_control') ? t('ax5.lvlNotApplied', { l: t('ax5.lvl.' + lv) }) : t('ax5.lvl.' + lv) + (rs?.applied && rs.applied !== 'default' ? ` (${rs.applied})` : '')) : '';
+    const webTxt = m.web?.used ? t('ax5.webVia', { e: m.web.engine === 'gemini_native' ? 'Google' : m.web.engine || 'web' }) : m.web?.requested && m.web?.notice ? t('ax5.webFailed') : '';
+    return html`<p class="ax-route" title="${t('ax4.routeTitle')}">${raw(IC.chip)}<span>${name}${model ? ' · ' + model : ''}${where ? ' · ' + where : ''}${m.route?.manual ? ' · ' + t('ax5.manual') : ''}${m.route?.fallback_from ? ' · ' + t('ax4.insteadOf', { p: m.route.fallback_from }) : ''}${lvTxt ? ' · ' + lvTxt : ''}${webTxt ? ' · ' + webTxt : ''}</span></p>`;
   }
   function sourcesHtml(src) {
-    const items = (src?.items || []).map((x) => ({ title: String(x?.title || '').slice(0, 120), url: safeSourceUrl(x?.url) })).filter((x) => x.url);
+    const items = (src?.items || []).map((x) => ({ title: String(x?.title || '').slice(0, 120), url: safeSourceUrl(x?.url), date: x?.date ? String(x.date).slice(0, 10) : '' })).filter((x) => x.url);
     const queries = (src?.queries || []).map((q) => String(q).slice(0, 160)).filter(Boolean).slice(0, 5);
     if (!items.length && !queries.length) return '';
     return html`<div class="ax-sources">
-      ${items.length ? html`<p>${raw(IC.globe)}<span>${t('ax.sources')}</span></p><div class="ax-src">${items.map((x, i) => html`<a href="${x.url}" target="_blank" rel="noopener noreferrer nofollow" title="${x.title}"><b>${i + 1}</b><span>${x.title}</span></a>`)}</div>` : ''}
+      ${items.length ? html`<p>${raw(IC.globe)}<span>${t('ax.sources')}</span></p><div class="ax-src">${items.map((x, i) => html`<a href="${x.url}" target="_blank" rel="noopener noreferrer nofollow" title="${x.title}${x.date ? ' · ' + x.date : ''}"><b>${i + 1}</b><span>${x.title}</span><small>${(() => { try { return new URL(x.url).hostname.replace(/^www\./, ''); } catch (_) { return ''; } })()}</small></a>`)}</div>` : ''}
       ${queries.length ? html`<div class="ax-queries"><small>${t('ax.searchedFor')}</small>${queries.map((q) => html`<a href="https://www.google.com/search?q=${encodeURIComponent(q)}" target="_blank" rel="noopener noreferrer nofollow">${q}</a>`)}</div>` : ''}
     </div>`;
   }
   function paint() {
+    taskUnmounts.forEach((u) => u()); taskUnmounts.clear();
     if (!messages.length) return paintEmpty();
     body.innerHTML = String(html`${messages.map((m, i) => msgHtml(m, i))}`);
     bindTools(body);
+    $$('[data-task-mount]', body).forEach((n) => taskUnmounts.set(n.dataset.taskMount, mountTask(n, n.dataset.taskMount, { onContinue: continueSite })));
     body.scrollTop = body.scrollHeight;
   }
+  cleanups.push(() => { taskUnmounts.forEach((u) => u()); taskUnmounts.clear(); });
+  function continueSite(task) {
+    setSpecialist('website');
+    const spec = task.result?.spec;
+    ta.value = t('ax5.continuePrefix', { name: spec?.name || task.title }) + ' ';
+    continuation = spec ? { name: spec.name, files: spec.files.map((f) => ({ path: f.path, content: f.content.slice(0, 60000) })) } : null;
+    autosize(); ta.focus(); ta.setSelectionRange(ta.value.length, ta.value.length);
+  }
+  let continuation = null;
   function titleOf(m) { const firstUser = messages.find((x) => x.role === 'user'); return (firstUser?.content || m.content).split('\n')[0].slice(0, 40); }
   function bindTools(scopeEl) {
     $$('.ax-msg--ai', scopeEl).forEach((art) => {
@@ -389,11 +471,15 @@ export async function render(el, { params }) {
   async function loadConversation() {
     if (!conversationId) { messages = []; paint(); return; }
     body.innerHTML = '<div class="ax-loading"><div class="af-skel af-skel-row"></div><div class="af-skel af-skel-row"></div></div>';
-    let { data, error } = await supabase.from('ai_messages').select('id,role,content,saved,created_at,sources,provider,model').eq('conversation_id', conversationId).order('id');
+    let { data, error } = await supabase.from('ai_messages').select('id,role,content,saved,created_at,sources,provider,model,attachments,task_id,reasoning').eq('conversation_id', conversationId).order('id');
+    if (error && /attachments|task_id|reasoning/.test(error.message || '')) ({ data, error } = await supabase.from('ai_messages').select('id,role,content,saved,created_at,sources,provider,model').eq('conversation_id', conversationId).order('id'));
     if (error && /provider|model/.test(error.message || '')) ({ data, error } = await supabase.from('ai_messages').select('id,role,content,saved,created_at,sources').eq('conversation_id', conversationId).order('id'));
     if (error && /sources/.test(error.message || '')) ({ data, error } = await supabase.from('ai_messages').select('id,role,content,saved,created_at').eq('conversation_id', conversationId).order('id'));
     if (error || !data) { body.innerHTML = String(html`<div class="ax-empty"><h2>${t('errors.not_found')}</h2><p><a class="af-link" href="#/ai">${t('ax.newChat')}</a></p></div>`); return; }
     messages = data; paint();
+    // the model and the reasoning level chosen for this conversation stay selected
+    const { data: c } = await supabase.from('ai_conversations').select('model_pref,reasoning').eq('id', conversationId).maybeSingle().then((r) => r, () => ({ data: null }));
+    if (c) { selection = c.model_pref?.source ? c.model_pref : { source: 'auto' }; if (LEVELS.includes(c.reasoning)) level = c.reasoning; paintPickers(); }
   }
 
   // ---------------------------------------------------------------- quota gate (server numbers only)
@@ -401,9 +487,9 @@ export async function render(el, { params }) {
     blocked = null; let msg = ''; let kind = 'info';
     if (u) {
       if (u.enabled === false) { blocked = 'disabled'; msg = t('errors.ai_disabled'); kind = 'err'; }
-      else if (u.daily.remaining === 0) { blocked = 'daily'; kind = 'err'; msg = t('usage.gateDaily', { time: u.daily.reset_in != null ? fmtDuration(u.daily.reset_in, getLang()) : '—' }); }
+      else if (!u.daily.unlimited && u.daily.remaining === 0) { blocked = 'daily'; kind = 'err'; msg = t('usage.gateDaily', { time: u.daily.reset_in != null ? fmtDuration(u.daily.reset_in, getLang()) : '—' }); }
       else if (u.minute && u.minute.remaining === 0 && u.minute.retry_after > 0) { blocked = 'minute'; kind = 'warn'; msg = t('usage.gateMinute', { time: fmtDuration(u.minute.retry_after, getLang()) }); }
-      else if (u.daily.remaining <= 3) { kind = 'warn'; msg = t('usage.gateLow', { n: u.daily.remaining }); }
+      else if (!u.daily.unlimited && u.daily.remaining != null && (u.daily.percent_left ?? 100) <= 10) { kind = 'warn'; msg = t('usage.gateLowPct', { p: String(u.daily.percent_left).replace('.', getLang() === 'ru' ? ',' : '.') + '%' }); }
     }
     gate.hidden = !msg; gate.className = `ax-gate ax-gate--${kind}`; gate.textContent = msg;
     sendBtn.disabled = busy || !!blocked; sendBtn.title = blocked ? msg : '';
@@ -424,72 +510,106 @@ export async function render(el, { params }) {
   async function send({ regen = false } = {}) {
     const q = ta.value.trim();
     if (!q || busy || blocked) return;
+    if (tray.busy()) { toast(t('ax5.waitUpload'), 'info'); return; }
     const requestId = requestIdFor(lastFailed, q, ephemeral ? null : conversationId, uid);
-    busy = true; sendBtn.disabled = true;
+    const atts = tray.payload(); const attMeta = tray.meta();
+    const sp = specialist; const isTask = TASK_SPECIALISTS.includes(sp);
+    busy = true; sendBtn.disabled = true; stopBtn.hidden = false; sendBtn.hidden = true; stopped = null;
+    const startedConv = conversationId;
     const snapshot = messages.slice();
     if (!messages.length) body.innerHTML = '';
-    messages.push({ role: 'user', content: q });
+    messages.push({ role: 'user', content: q, attachments: attMeta });
     if (regen) paint(); else body.insertAdjacentHTML('beforeend', String(msgHtml(messages[messages.length - 1], messages.length - 1)));
     typing(); body.scrollTop = body.scrollHeight;
     ta.value = ''; autosize();
     const usedMode = mode; const usedType = outputType;
     try {
-      const payload = { message: q, mode: usedMode, lang: getLang(), scope }; // ТЗ / смета are switched to AF STUDIO on the server automatically
+      const payload = { message: q, mode: usedMode, lang: getLang(), scope, reasoning: level, specialist: sp };
       if (usedMode === 'create') payload.output_type = usedType || 'other';
       payload.web = web && webAdmin;
+      if (atts.length) payload.attachments = atts;
+      if (selection.source === 'platform' || selection.source === 'byok') payload.selection = { source: selection.source, provider: selection.provider, model: selection.model };
+      else payload.selection = null;
+      if (sp === 'website' && continuation) payload.context = { existing_project: continuation };
       if (!ephemeral && conversationId) payload.conversation_id = conversationId;
       if (regen && !ephemeral && conversationId) payload.regenerate = true;
-      if (ephemeral) payload.history = messages.slice(0, -1).slice(-12).map((m) => ({ role: m.role, content: String(m.content).slice(0, 8000) }));
+      if (ephemeral) payload.history = messages.slice(0, -1).slice(-12).filter((m) => !m.task_id).map((m) => ({ role: m.role, content: String(m.content).slice(0, 8000) }));
       payload.request_id = requestId;
-      // Phase 4.1: the user's local model (Ollama) or the AF STUDIO server (which routes between cloud providers)
+      // Phase 4.1/4.2: a model chosen by hand is used as is; otherwise the local model or the AF STUDIO router
       const loc = getLocal(uidMe);
-      const tier = classify({ mode: usedMode, outputType: usedType, message: q, historyChars: snapshot.reduce((n, m) => n + String(m.content || '').length, 0), web: payload.web });
-      const target = chooseTarget({ routing: aiRouting.routing, localReady: isReady(loc), tier, web: payload.web, mode: usedMode });
-      if (target.target === 'none') throw Object.assign(new Error(target.reason), { code: target.reason });
+      let target;
+      if (selection.source === 'local') {
+        const lm = loc.models.find((m) => m.name === selection.model);
+        if (!loc.enabled || !loc.connected || !lm) throw Object.assign(new Error('local'), { code: 'local_offline' });
+        if (tray.images() && !lm.vision) throw Object.assign(new Error('local'), { code: 'local_no_vision' });
+        if (sp === 'image') throw Object.assign(new Error('local'), { code: 'local_no_image' });
+        target = { target: 'local', model: lm.name };
+      } else if (selection.source !== 'auto') target = { target: 'server' };
+      else {
+        const tier = classify({ mode: usedMode, outputType: usedType, message: q, historyChars: snapshot.reduce((n, m) => n + String(m.content || '').length, 0), web: payload.web, images: tray.images() });
+        target = chooseTarget({ routing: aiRouting.routing, localReady: isReady(loc), tier, web: false, mode: usedMode, images: tray.images() });
+        if (sp === 'image' && target.target === 'local') target = { target: 'server' };
+        if (target.target === 'none') throw Object.assign(new Error(target.reason), { code: target.reason });
+      }
       let res;
-      if (target.target === 'local') {
-        try { res = await runLocal(payload, loc); }
+      if (isTask && target.target !== 'local') {
+        res = await callFunction('ai-chat', { ...payload, action: 'task_start' });
+      } else if (target.target === 'local') {
+        const model = target.model || loc.model;
+        try { res = await runLocal({ ...payload, task: isTask }, { ...loc, model }); }
         catch (le) {
-          if (!String(le.code || '').startsWith('local_') || aiRouting.routing !== 'auto' || !aiRouting.allow_fallback) throw le;
+          if (!String(le.code || '').startsWith('local_') || selection.source === 'local' || aiRouting.routing !== 'auto' || !aiRouting.allow_fallback || le.code === 'local_aborted') throw le;
           $('[data-stream]', body)?.remove(); typing();
           toast(t('ax4.localFallback') + ' [' + t('ax4.err.' + le.code) + ']', 'info', 7000);
-          res = await callFunction('ai-chat', payload);
+          res = await callFunction('ai-chat', isTask ? { ...payload, action: 'task_start' } : payload);
         }
       } else res = await callFunction('ai-chat', payload);
-      lastFailed = null;
+      lastFailed = null; tray.clear(); if (sp === 'website') continuation = null;
+      if (stopped && res.conversation_id) { conversationId = res.conversation_id; if (!startedConv) history.replaceState(null, '', '#/ai/' + conversationId); await loadConversation(); loadList(); return; }
+      if (res.task_id) {
+        if (res.quota) setUsage(res.quota); else fetchUsage();
+        if (res.conversation_id) {
+          const isNew = !conversationId; conversationId = res.conversation_id;
+          if (isNew) history.replaceState(null, '', '#/ai/' + conversationId);
+          if (selection.source !== 'auto') supabase.from('ai_conversations').update({ model_pref: selection, reasoning: level }).eq('id', conversationId).then(() => {}, () => {});
+          await loadConversation(); loadList();
+        } else { messages = [...messages, { role: 'assistant', content: '', task_id: res.task_id }]; paint(); }
+        return;
+      }
       if (res.route?.downgraded) toast(t('ax4.downgraded'), 'info', 8000);
       if (res.route?.fallback_from) toast(t('ax4.fallbackUsed', { from: res.route.fallback_from, to: res.route.provider }), 'info', 7000);
-      if (payload.web && res.route && !res.route.web_capable && res.route.source !== 'local') toast(t('ax4.noWebProvider'), 'info', 7000);
-      if (target.reason === 'local_no_web' && payload.web) toast(t('ax4.noWebLocal'), 'info', 7000);
+      if (res.route?.reasoning?.dropped) toast(t('ax5.lvlDropped'), 'info', 6000);
       const status = saveStatus(res);
       if (res.quota) setUsage(res.quota); else fetchUsage();
       const srcMeta = res.web && (res.web.sources?.length || res.web.queries?.length) ? { items: res.web.sources || [], queries: res.web.queries || [] } : null;
-      if (res.web?.notice && payload.web) {
-        toast(t(res.web.notice === 'search_quota' ? 'ax.webQuota' : 'ax.webUnavailable') + (res.web.detail ? ` [${res.web.detail}]` : ''), 'info', 9000);
+      if (payload.web && res.web?.requested && !res.web.used) {
+        toast(t(res.web.notice === 'search_quota' ? 'ax.webQuota' : 'ax5.webFailedLong') + (res.web.detail ? ` [${res.web.detail}]` : ''), 'info', 9000);
       }
+      const extra = { truncated: res.truncated, sources: srcMeta, route: res.route, web: res.web };
       if (status === 'not_saved') {
         // the answer is shown, but honestly marked: it is NOT in the history
         if (res.conversation_id && !conversationId) { conversationId = res.conversation_id; history.replaceState(null, '', '#/ai/' + conversationId); }
-        messages = [...messages, { role: 'assistant', content: res.reply, truncated: res.truncated, sources: srcMeta, unsaved: true, route: res.route }];
+        messages = [...messages, { role: 'assistant', content: res.reply, unsaved: true, ...extra }];
         messages[messages.length - 2].unsaved = true;
         paint(); toast(t('ax.notSaved'), 'err', 12000);
       } else if (res.ephemeral || !res.conversation_id) {
-        messages = [...messages, { role: 'assistant', content: res.reply, truncated: res.truncated, sources: srcMeta, route: res.route }];
+        messages = [...messages, { role: 'assistant', content: res.reply, ...extra }];
         paint();
       } else {
         if (status === 'kept_old') toast(t('ax.keptOld'), 'info', 9000);
         const isNew = !conversationId;
         conversationId = res.conversation_id;
         if (isNew) history.replaceState(null, '', '#/ai/' + conversationId);
-        let { data, error: lErr } = await supabase.from('ai_messages').select('id,role,content,saved,provider,model').eq('conversation_id', conversationId).order('id');
+        let { data, error: lErr } = await supabase.from('ai_messages').select('id,role,content,saved,provider,model,attachments,task_id,reasoning').eq('conversation_id', conversationId).order('id');
         if (lErr) ({ data } = await supabase.from('ai_messages').select('id,role,content,saved').eq('conversation_id', conversationId).order('id'));
         messages = data && data.length ? data : [...messages, { role: 'assistant', content: res.reply }];
-        if (messages.length) { const last = messages[messages.length - 1]; if (res.truncated) last.truncated = true; if (srcMeta) last.sources = srcMeta; if (res.route) last.route = res.route; }
+        if (messages.length) { const last = messages[messages.length - 1]; Object.assign(last, extra); if (!srcMeta) delete last.sources; }
         paint(); loadList();
       }
     } catch (e) {
       const code = e.code || 'generic';
       $('[data-typing]', body)?.remove();
+      if (stopped && code === 'local_aborted') { messages = snapshot; ta.value = q; autosize(); paint(); return; }
       lastFailed = UNCERTAIN_ERRORS.includes(code) ? { q, conv: ephemeral ? null : conversationId, id: requestId } : null;
       if (code === 'duplicate_request') {
         // the first attempt reached the server: show what is actually stored instead of answering twice
@@ -503,33 +623,53 @@ export async function render(el, { params }) {
       if (regen && conversationId && !ephemeral) loadConversation(); // the previous answer is still on the server
 
       $('[data-stream]', body)?.remove();
+      if (code === 'model_unavailable') { showModelProblem(e.details || {}); ta.value = q; autosize(); paint(); return; }
       const known = ['ai_disabled', 'ai_not_configured', 'daily_limit', 'rate_limited', 'provider_busy', 'provider_quota', 'provider_error', 'provider_timeout', 'too_long', 'network', 'server_config', 'bad_output_type', 'bad_scope', 'bad_mode'];
       const AX4 = ['no_provider', 'no_vision_provider', 'no_credits', 'budget_exhausted', 'no_price', 'provider_auth', 'provider_model', 'provider_context', 'provider_network',
         'local_offline', 'local_no_vision', 'local_unreachable', 'local_timeout', 'local_aborted', 'local_bad_url', 'local_no_model', 'local_model_missing', 'local_model_error', 'local_http', 'local_empty'];
-      const key = AX4.includes(code) ? 'ax4.err.' + code : known.includes(code) ? (code.startsWith('bad_') ? 'ax.err.' + code : 'errors.' + code) : 'errors.generic';
+      const AX5 = ['no_image_provider', 'local_no_image', 'specialist_disabled', 'invalid_output', 'no_image_returned'];
+      const key = AX5.includes(code) ? 'ax5.err.' + code : AX4.includes(code) ? 'ax4.err.' + code : known.includes(code) ? (code.startsWith('bad_') ? 'ax.err.' + code : 'errors.' + code) : 'errors.generic';
       const alt = e.details?.alternatives && ['no_provider', 'daily_limit', 'no_vision_provider', 'provider_quota', 'no_credits', 'budget_exhausted'].includes(code) ? ' ' + t('ax4.alternatives') : '';
-      const tech = key === 'errors.generic' || key === 'errors.server_config' || ((code === 'provider_busy' || code === 'provider_error' || code === 'provider_quota') && e.detail) ? ` [${e.status || ''} ${code}${e.detail ? ': ' + e.detail : ''}]` : '';
+      const tech = key === 'errors.generic' || key === 'errors.server_config' || ((code === 'provider_busy' || code === 'provider_error' || code === 'provider_quota' || code === 'invalid_output') && e.detail) ? ` [${e.status || ''} ${code}${e.detail ? ': ' + e.detail : ''}]` : '';
       if (e.details?.quota) setUsage(e.details.quota); else if (['daily_limit', 'rate_limited', 'ai_disabled'].includes(code)) fetchUsage();
       toast(t(key, { limit: e.details?.limit || '' }) + tech + alt + (e.details?.refunded ? ' ' + t('usage.refunded') : '') + (lastFailed ? ' ' + t('ax.networkRetry') : ''), 'err', code === 'rate_limited' ? 5000 : 12000);
       ta.value = q; autosize(); paint(); // the question is never lost
-    } finally { busy = false; sendBtn.disabled = !!blocked; ta.focus(); }
+    } finally { busy = false; localAbort = null; stopBtn.hidden = true; sendBtn.hidden = false; sendBtn.disabled = !!blocked; ta.focus(); }
   }
-  /** Local model: the server prepares instructions + history + context, the browser streams from Ollama, the server stores it. */
+  /** The chosen model cannot answer: say why and offer eligible alternatives (never replaced silently). */
+  function showModelProblem(d) {
+    const reason = d.reason || 'model_unavailable';
+    gate.hidden = false; gate.className = 'ax-gate ax-gate--warn';
+    gate.innerHTML = String(html`<span>${t('ax5.modelProblem', { m: selectionLabel(selection) })} ${t('ax5.why.' + reason) === 'ax5.why.' + reason ? t('ax5.why.model_unavailable') : t('ax5.why.' + reason)}</span>
+      <span class="ax-alts">${(d.alternatives || []).slice(0, 4).map((x, i) => html`<button type="button" class="af-chip" data-alt="${i}">${String(x.model).replace(/^[^/]+\//, '')} · ${providerName(x.provider)}</button>`)}
+      <button type="button" class="af-chip" data-alt="auto">${t('ax5.auto')}</button></span>`);
+    $$('[data-alt]', gate).forEach((b) => b.addEventListener('click', () => {
+      const v = b.dataset.alt; setSelection(v === 'auto' ? { source: 'auto' } : { source: d.alternatives[+v].source, provider: d.alternatives[+v].provider, model: d.alternatives[+v].model });
+      gate.hidden = true; ta.focus();
+    }));
+  }
+  /** Local model: the server prepares instructions + history + context (+ free web search), the browser streams from Ollama, the server stores it. */
   async function runLocal(payload, loc) {
     const prep = await callFunction('ai-chat', { ...payload, action: 'prepare' });
     $('[data-typing]', body)?.remove();
+    const webTxt = prep.web?.used ? ' · ' + t('ax5.webVia', { e: (prep.web.engines || []).join(', ') || 'web' }) : '';
     body.insertAdjacentHTML('beforeend', String(html`<article class="ax-msg ax-msg--ai" data-stream><div class="ax-answer af-md"><div class="ax-typing"><i></i><i></i><i></i></div></div>
-      <p class="ax-route">${raw(IC.chip)}<span>Ollama · ${loc.model} · ${t('ax4.onDevice')}</span></p></article>`));
+      <p class="ax-route">${raw(IC.chip)}<span>Ollama · ${loc.model} · ${t('ax4.onDevice')}${webTxt}</span></p></article>`));
+    if (payload.web && prep.web && !prep.web.used && prep.web.notice) toast(t('ax5.webFailedLong') + (prep.web.errors?.length ? ` [${prep.web.errors.join('; ')}]` : ''), 'info', 8000);
     const box = $('[data-stream] .ax-answer', body);
-    const out = await localChat({ url: loc.url, model: loc.model, messages: prep.messages, temperature: prep.temperature, maxTokens: prep.max_tokens, timeoutSec: loc.timeout,
-      onToken: (txt) => { if (box && txt) { box.innerHTML = String(renderAnswer(txt, { t }).html); body.scrollTop = body.scrollHeight; } } });
-    const route = { source: 'local', provider: 'ollama_local', model: loc.model };
+    localAbort = new AbortController();
+    const out = await localChat({ url: loc.url, model: loc.model, messages: prep.messages, temperature: prep.temperature, maxTokens: prep.max_tokens, timeoutSec: payload.task ? Math.max(loc.timeout, 600) : loc.timeout, signal: localAbort.signal, level: payload.reasoning,
+      onToken: (txt) => { if (box && txt) { box.innerHTML = payload.task ? String(html`<p class="ax-note">${t('ax5.localTaskStreaming', { n: txt.length })}</p>`) : String(renderAnswer(txt, { t }).html); body.scrollTop = body.scrollHeight; } } });
+    const route = { source: 'local', provider: 'ollama_local', model: loc.model, reasoning: { level: payload.reasoning, applied: 'default', note: null } };
+    const sources = prep.web?.sources || [];
+    const web = { requested: !!payload.web, used: !!prep.web?.used, engine: (prep.web?.engines || []).join(', '), sources, queries: prep.web?.queries || [] };
     try {
-      const res = await callFunction('ai-chat', { ...payload, action: 'store_local', reply: out.text, model: loc.model, tokens_in: out.tokensIn, tokens_out: out.tokensOut });
-      return { ...res, truncated: res.truncated || out.truncated, route };
-    } catch (_) {
+      const res = await callFunction('ai-chat', { ...payload, action: 'store_local', reply: out.text, model: loc.model, tokens_in: out.tokensIn, tokens_out: out.tokensOut, sources });
+      return { ...res, truncated: res.truncated || out.truncated, route, web: res.web?.used ? res.web : web };
+    } catch (e) {
+      if (payload.task) throw e;
       // the answer exists — it is shown, honestly marked as not saved
-      return { reply: out.text, truncated: out.truncated, saved: false, save_error: 'messages_insert_failed', conversation_id: null, ephemeral: false, route };
+      return { reply: out.text, truncated: out.truncated, saved: false, save_error: 'messages_insert_failed', conversation_id: null, ephemeral: false, route, web };
     } finally { $('[data-stream]', body)?.remove(); }
   }
   function regenerate() {

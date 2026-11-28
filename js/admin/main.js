@@ -26,7 +26,7 @@ route('/messages', () => import('./messages.js'), { title: 'messages' });
 route('/messages/:id', () => import('./messages.js'), { title: 'messages' });
 route('/users', () => import('./users.js'), { title: 'users' });
 route('/content/:table', () => import('./content.js'), { title: 'content' });
-route('/ai', () => import('./ai-settings.js'), { title: 'ai' });
+route('/ai', () => import('./ai-control.js'), { title: 'ai' });
 route('/audit', () => import('./audit.js'), { title: 'audit' });
 route('/overview', () => import('./dashboard.js'), { title: 'dashboard' });
 

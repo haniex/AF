@@ -5,14 +5,17 @@
 // Keys are sent once to the server, checked there with the provider and stored encrypted — the browser
 // never gets them back (only the last 4 characters).
 // =====================================================================
-import { t } from '../core/i18n.js';
+import { t, getLang } from '../core/i18n.js';
+import { fmtPct } from '../core/ai-usage.js';
 import { html, icon, toast, modal, confirmDialog, fmtRelative, fmtDateTime, skeleton, setBusy, $, $$ } from '../core/ui.js';
 import { supabase, callFunction } from '../lib/supabase.js';
 import { auth } from '../core/auth.js';
 import { getLocal, setLocal, testConnection, chat as localChat, normalizeUrl, fmtBytes } from '../core/ollama.js';
 import { ROUTINGS } from '../core/ai-router.js';
+import { mountUsage } from '../components/usage-meter.js';
+import { loadModels } from '../components/ai-tools.js';
 
-const PNAME = { gemini: 'Google Gemini', groq: 'Groq', openrouter: 'OpenRouter', openai: 'OpenAI', ollama_hosted: 'AF STUDIO Ollama', ollama_local: 'Ollama' };
+const PNAME = { gemini: 'Google Gemini', groq: 'Groq', openrouter: 'OpenRouter', openai: 'OpenAI', anthropic: 'Anthropic', pollinations: 'Pollinations', ollama_hosted: 'AF STUDIO Ollama', ollama_local: 'Ollama' };
 const KEY_HELP = { gemini: 'https://aistudio.google.com/app/apikey', groq: 'https://console.groq.com/keys', openrouter: 'https://openrouter.ai/settings/keys', openai: 'https://platform.openai.com/api-keys' };
 const errKey = (code) => { const k = 'ax4.err.' + (code || 'generic'); return t(k) === k ? (t('errors.' + code) === 'errors.' + code ? t('errors.generic') : t('errors.' + code)) : t(k); };
 const errText = (e) => errKey(e?.code) + (e?.detail ? ` [${String(e.detail).slice(0, 120)}]` : '');
@@ -25,6 +28,9 @@ export async function render(el) {
       <a class="wx-btn" href="#/ai">${icon('ai')}<span>AF AI</span></a></header>
     <div class="ai4">
       <section class="ai4-status" data-status>${skeleton(1, 'af-skel-row')}</section>
+      <section class="ai4-sec" aria-labelledby="ai4-u"><header><h3 id="ai4-u">${t('usage.dailyTitle')}</h3><p>${t('usage.platformOnly')}</p></header><div data-usage5></div></section>
+      <section class="ai4-sec" aria-labelledby="ai4-d"><header><h3 id="ai4-d">${t('ax5.sDefaults')}</h3><p>${t('ax5.sDefaultsSub')}</p></header><div data-defaults></div></section>
+      <section class="ai4-sec" aria-labelledby="ai4-w"><header><h3 id="ai4-w">${t('ax5.sSearch')}</h3><p>${t('ax5.sSearchSub')}</p></header><div data-search5>${skeleton(1, 'af-skel-row')}</div></section>
       <section class="ai4-sec" aria-labelledby="ai4-r"><header><h3 id="ai4-r">${t('ax4.routing')}</h3><p>${t('ax4.routingSub')}</p></header><div data-routing>${skeleton(2, 'af-skel-row')}</div></section>
       <section class="ai4-sec" aria-labelledby="ai4-l"><header><h3 id="ai4-l">${t('ax4.local')}</h3><p>${t('ax4.localSub')}</p></header><div data-local></div></section>
       <section class="ai4-sec" aria-labelledby="ai4-c"><header><h3 id="ai4-c">${t('ax4.cloud')}</h3><p>${t('ax4.cloudSub')}</p></header><div data-cloud>${skeleton(2, 'af-skel-row')}</div></section>
@@ -38,7 +44,28 @@ export async function render(el) {
     if (!el.isConnected) return;
     paintAll();
   }
-  function paintAll() { paintStatus(); paintRouting(); paintLocal(); paintCloud(); paintKeys(); paintHistory(); }
+  function paintAll() { paintStatus(); paintRouting(); paintLocal(); paintCloud(); paintKeys(); paintHistory(); paintDefaults(); paintSearch(); }
+  // ------------------------------------------------ Phase 4.2: percentage usage, default reasoning level, search services
+  const stopUsage = mountUsage($('[data-usage5]', el), { variant: 'full', extended: () => true });
+  window.addEventListener('hashchange', stopUsage, { once: true });
+  async function paintDefaults() {
+    const box = $('[data-defaults]', el); if (!box || box.dataset.done) return; box.dataset.done = '1';
+    const { data } = await supabase.from('ai_user_settings').select('reasoning').eq('user_id', uid).maybeSingle().then((r) => r, () => ({ data: null }));
+    const cur = data?.reasoning || 'normal';
+    box.innerHTML = String(html`<label class="af-field"><span>${t('ax5.sLevel')}</span><select class="ws-select" data-lvl>${['low', 'normal', 'medium', 'high', 'max'].map((l) => html`<option value="${l}" ${cur === l ? 'selected' : ''}>${t('ax5.lvl.' + l)} — ${t('ax5.lvlHint.' + l)}</option>`)}</select></label>
+      <p class="ai4-small">${t('ax5.lvlPrivacy')}</p>`);
+    $('[data-lvl]', box).addEventListener('change', async (e) => {
+      const { error } = await supabase.from('ai_user_settings').upsert({ user_id: uid, reasoning: e.target.value });
+      if (error) toast(t('ax4.saveError') + (/reasoning/.test(error.message || '') ? '' : ' [' + error.message + ']'), 'err'); else { try { localStorage.setItem('af.ai.lvl.' + uid, e.target.value); } catch (_) { /* noop */ } toast(t('ax5.sSaved'), 'ok', 1500); }
+    });
+  }
+  async function paintSearch() {
+    const box = $('[data-search5]', el); if (!box) return;
+    const cat = await loadModels().catch(() => null);
+    const list = cat?.search || [];
+    box.innerHTML = String(list.length ? html`<ul class="ai5-list">${list.map((e) => html`<li><span class="ai5-dot ai5-dot--ok"></span> ${e.id === 'gemini_native' ? 'Google (Gemini)' : e.id} · <em class="mp-cost mp-cost--${e.cost}">${t('ax5.cost.' + (e.cost === 'free_tier' ? 'free_tier' : e.cost === 'paid' ? 'paid' : 'free'))}</em></li>`)}</ul>`
+      : html`<p class="wxo-note">${cat?.error ? t('ax5.notInstalled') : t('ax5.sSearchNone')}</p>`);
+  }
 
   // ------------------------------------------------ summary line
   function paintStatus() {
@@ -51,7 +78,7 @@ export async function render(el) {
       ${item(cloud.length > 0 && info?.enabled, t('ax4.st.cloud'), info ? (info.enabled ? (cloud.length ? cloud.map((p) => PNAME[p.id] || p.label).join(', ') : t('ax4.st.cloudNone')) : t('ax4.st.disabled')) : '—')}
       ${item(local.enabled && local.connected && !!local.model, t('ax4.st.local'), local.enabled ? (local.connected ? (local.model || t('ax4.st.noModel')) : t('ax4.st.notConnected')) : t('ax4.st.off'))}
       ${item(keys.length > 0, t('ax4.st.keys'), keys.length ? keys.map((k) => PNAME[k.provider] || k.provider).join(', ') : t('ax4.st.none'))}
-      ${d ? html`<div class="ai4-pill is-meter"><span><b>${t('ax4.st.today', { used: d.used, limit: d.limit })}</b><small>${info.plan?.label || 'Free'}${info.credits > 0 ? ' · ' + t('ax4.credits', { n: Number(info.credits).toFixed(2) }) : ''}</small></span><span class="ai4-bar"><i style="--p:${d.percent}%"></i></span></div>` : ''}`);
+      ${d ? html`<div class="ai4-pill is-meter"><span><b>${d.unlimited ? t('usage.unlimited') : t('usage.pctUsed', { p: fmtPct(d.percent_used ?? d.percent, getLang()) })}</b><small>${info.plan?.label || 'Free'}${info.credits > 0 ? ' · ' + t('ax4.credits', { n: Number(info.credits).toFixed(2) }) : ''}</small></span><span class="ai4-bar"><i style="--p:${d.unlimited ? 0 : Math.round(d.percent_used ?? d.percent)}%"></i></span></div>` : ''}`);
   }
 
   // ------------------------------------------------ routing

@@ -92,7 +92,17 @@ export async function testConnection(urlInput) {
  * Streaming chat with the local model (Ollama /api/chat, NDJSON). Calls onToken(fullText) while it streams.
  * Resolves { text, tokensIn, tokensOut, truncated } or throws {code: local_*}.
  */
-export async function chat({ url: urlInput, model, messages, temperature = 0.6, maxTokens = 2048, timeoutSec = 120, signal, onToken }) {
+/**
+ * Phase 4.2: reasoning of local models. Ollama's `think` flag works only for thinking models (DeepSeek-R1, Qwen3,
+ * GPT-OSS, Magistral …); GPT-OSS takes an effort ('low' | 'medium' | 'high'). Other models: nothing is sent.
+ */
+export function localThink(model, level = 'normal') {
+  const m = String(model || '').toLowerCase();
+  if (/gpt-oss/.test(m)) return { think: level === 'low' || level === 'normal' ? 'low' : level === 'medium' ? 'medium' : 'high', note: level === 'normal' || level === 'max' ? 'three_levels' : null };
+  if (/deepseek-r1|qwen3|qwq|magistral|thinking|phi4-reasoning|cogito/.test(m)) return { think: !(level === 'low' || level === 'normal'), note: 'on_off' };
+  return { think: undefined, note: level === 'normal' ? null : 'no_reasoning_control' };
+}
+export async function chat({ url: urlInput, model, messages, temperature = 0.6, maxTokens = 2048, timeoutSec = 120, signal, onToken, level = 'normal' }) {
   const url = normalizeUrl(urlInput);
   if (!url) throw err('local_bad_url');
   if (!model) throw err('local_no_model');
@@ -101,7 +111,7 @@ export async function chat({ url: urlInput, model, messages, temperature = 0.6, 
   try {
     res = await fetch(url + '/api/chat', {
       method: 'POST', signal: t.signal, headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ model, messages, stream: true, options: { temperature, num_predict: maxTokens } }),
+      body: JSON.stringify({ model, messages, stream: true, options: { temperature, num_predict: maxTokens }, ...(localThink(model, level).think !== undefined ? { think: localThink(model, level).think } : {}) }),
     });
   } catch (e) { t.done(); throw classifyFetchError(e); }
   if (!res.ok) {

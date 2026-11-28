@@ -18,7 +18,7 @@ export function classify({ mode, outputType = null, message = '', historyChars =
  * @param o.routing  user setting: 'auto' | 'local' | 'platform' | 'byok'
  * @param o.localReady  local model enabled, connected and chosen
  * @param o.tier  'simple' | 'medium' | 'complex'
- * @param o.web  the user asked for internet search (only cloud Gemini can do it)
+ * @param o.web  the user asked for internet search (Phase 4.2: the server searches for every model, local ones included)
  * @param o.images  the request carries images (local text models cannot see them)
  * @returns {{ target: 'local'|'server'|'none', reason: string }}
  */

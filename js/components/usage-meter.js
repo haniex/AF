@@ -2,7 +2,7 @@
 // Renders only server-provided numbers (js/core/ai-usage.js). Cleans up its timers.
 import { t, getLang } from '../core/i18n.js';
 import { html, icon, fmtDateTime } from '../core/ui.js';
-import { fetchUsage, getUsage, usageError, onUsage, usageLevel, fmtDuration } from '../core/ai-usage.js';
+import { fetchUsage, getUsage, usageError, onUsage, usageLevel, fmtDuration, fmtPct } from '../core/ai-usage.js';
 
 const bar = (pct, level) => html`<span class="um-bar um-bar--${level}" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${pct}"><i style="--p:${pct}%"></i></span>`;
 
@@ -21,19 +21,28 @@ export function usageMarkup(u, err, { variant = 'full', extended = true } = {}) 
   const stale = err ? html`<p class="um-stale">${t('usage.stale')} <button type="button" class="af-link" data-um-retry>${t('common.retry')}</button></p>` : '';
   const off = !u.enabled ? html`<p class="um-note um-note--off">${icon('lock')}<span>${t('usage.disabled')}</span></p>` : '';
 
+  // Phase 4.2: platform-funded quota as a percentage (own keys and the local model are not counted)
+  const pu = d.percent_used ?? d.percent; const pl = d.percent_left ?? Math.max(0, 100 - d.percent);
+  const barP = Math.round(pu);
+  if (d.unlimited) {
+    if (variant === 'compact') return html`<div class="um um--compact um--ok" title="${t('usage.unlimitedHint')}"><span class="um-c__main"><b>∞</b><small>${t('usage.unlimited')}</small></span></div>`;
+    if (variant === 'menu') return html`<div class="um um--menu um--ok"><div class="um-row"><span>${t('usage.menuTitle')}</span><b>${t('usage.unlimited')}</b></div><div class="um-row um-row--sub"><span>${t('usage.unlimitedHint')}</span><span>${t('usage.usedToday', { n: d.used })}</span></div>${off}${stale}</div>`;
+    return html`<div class="um um--full"><article class="um-card um--ok" data-sid="ai.usage_daily"><header><span class="um-ico">${icon('ai')}</span><div><small>${t('usage.dailyKicker')}</small><b>${t('usage.dailyTitle')}</b></div></header>
+      <p class="um-big"><b>∞</b><span>${t('usage.unlimited')}</span></p><p class="um-foot">${t('usage.unlimitedHint')} · ${t('usage.usedToday', { n: d.used })}</p></article>${off}${stale}</div>`;
+  }
   if (variant === 'compact') {
-    return html`<div class="um um--compact um--${dl}" title="${exact}">
-      <span class="um-c__main"><b>${d.used}</b>/${d.limit}<small>${t('usage.today')}</small></span>${bar(d.percent, dl)}
-      <span class="um-c__left">${d.remaining ? t('usage.left', { n: d.remaining }) : t('usage.exhausted')}</span>
+    return html`<div class="um um--compact um--${dl}" title="${t('usage.pctTitle', { used: d.used, limit: d.limit })}${exact ? ' · ' + exact : ''}">
+      <span class="um-c__main"><b>${fmtPct(pu, lang)}</b><small>${t('usage.today')}</small></span>${bar(barP, dl)}
+      <span class="um-c__left">${pl > 0 ? t('usage.pctLeft', { p: fmtPct(pl, lang) }) : t('usage.exhausted')}</span>
       ${extended && m ? html`<span class="um-c__min um--${ml}" title="${t('usage.minuteTitle')}">${icon('refresh')}${m.used}/${m.limit}${m.retry_after ? html` · ${fmtDuration(m.retry_after, lang)}` : ''}</span>` : ''}
       ${err ? html`<button type="button" class="af-icon-btn um-c__retry" data-um-retry aria-label="${t('usage.stale')}">${icon('refresh')}</button>` : ''}
     </div>`;
   }
   if (variant === 'menu') {
     return html`<div class="um um--menu um--${dl}">
-      <div class="um-row"><span>${t('usage.menuTitle')}</span><b>${d.used} / ${d.limit}</b></div>
-      ${bar(d.percent, dl)}
-      <div class="um-row um-row--sub"><span>${d.remaining ? t('usage.left', { n: d.remaining }) : t('usage.exhausted')}</span><span>${resetTxt}</span></div>
+      <div class="um-row"><span>${t('usage.menuTitle')}</span><b>${fmtPct(pu, lang)}</b></div>
+      ${bar(barP, dl)}
+      <div class="um-row um-row--sub"><span>${t('usage.pctUsed', { p: fmtPct(pu, lang) })} · ${pl > 0 ? t('usage.pctLeft', { p: fmtPct(pl, lang) }) : t('usage.exhausted')}</span><span>${resetTxt}</span></div>
       ${m ? html`<div class="um-row um-row--sub"><span>${t('usage.minuteShort')}: ${m.used}/${m.limit}</span><span>${m.retry_after ? t('usage.freeIn', { time: fmtDuration(m.retry_after, lang) }) : t('usage.minuteFree', { n: m.remaining })}</span></div>` : ''}
       ${off}${stale}
     </div>`;
@@ -42,9 +51,10 @@ export function usageMarkup(u, err, { variant = 'full', extended = true } = {}) 
   return html`<div class="um um--full">
     <article class="um-card um--${dl}" data-sid="ai.usage_daily">
       <header><span class="um-ico">${icon('ai')}</span><div><small>${t('usage.dailyKicker')}</small><b>${t('usage.dailyTitle')}</b></div></header>
-      <p class="um-big"><b>${d.used}</b><span>/ ${d.limit}</span></p>
-      ${bar(d.percent, dl)}
-      <div class="um-row"><span class="um-left">${d.remaining ? t('usage.leftLong', { n: d.remaining }) : t('usage.exhausted')}</span><span>${d.percent}%</span></div>
+      <p class="um-big"><b>${fmtPct(pu, lang)}</b><span>${t('usage.pctUsedShort')}</span></p>
+      ${bar(barP, dl)}
+      <div class="um-row"><span class="um-left">${pl > 0 ? t('usage.pctLeft', { p: fmtPct(pl, lang) }) : t('usage.exhausted')}</span><span>${t('usage.pctTitle', { used: d.used, limit: d.limit })}</span></div>
+      <p class="um-foot um-foot--note">${t('usage.platformOnly')}</p>
       <p class="um-foot">${resetTxt}${exact ? html`<br /><small>${exact} · ${t('usage.utcNote')}</small>` : ''}</p>
     </article>
     <article class="um-card um--${ml}" data-sid="ai.usage_minute">

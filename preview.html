@@ -1,0 +1,28 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="robots" content="noindex, nofollow" />
+  <!-- AF STUDIO Phase 4.2 — preview of AI-generated websites.
+       This page is always loaded inside <iframe sandbox="allow-scripts"> WITHOUT allow-same-origin, so it runs in an
+       opaque origin: no access to AF STUDIO cookies, storage, the Supabase session or the parent page.
+       It only accepts HTML from its parent window and shows it in a second sandboxed frame. -->
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline' https:; img-src data: blob: https:; font-src data: https:; frame-src 'self' about: blob: data:; connect-src 'none'; form-action 'none'; base-uri 'none'" />
+  <title>Preview</title>
+  <style>html,body{margin:0;height:100%;background:#fff}iframe{border:0;width:100%;height:100%;display:block}</style>
+</head>
+<body>
+  <iframe id="f" sandbox="allow-scripts allow-forms allow-modals allow-popups" referrerpolicy="no-referrer" title="Preview"></iframe>
+  <script>
+    (function () {
+      var f = document.getElementById('f');
+      window.addEventListener('message', function (e) {
+        if (e.source !== window.parent || !e.data || e.data.type !== 'af-preview' || typeof e.data.html !== 'string') return;
+        f.srcdoc = e.data.html.slice(0, 2000000);
+      });
+      window.parent.postMessage({ type: 'af-preview-ready' }, '*');
+    })();
+  </script>
+</body>
+</html>
