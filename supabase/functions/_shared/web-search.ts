@@ -225,7 +225,11 @@ export async function fetchPage(u: string, ms = 7000, maxBytes = 1_500_000): Pro
 export async function webSearch(o: { message: string; engines: EngineCfg[]; lang: 'ru' | 'en'; maxResults?: number; fetchPages?: number; allowPaid?: boolean; queries?: string[] }): Promise<SearchOutcome> {
   const queries = (o.queries?.length ? o.queries : planQueries(o.message, 2)).filter(Boolean);
   const n = Math.min(Math.max(o.maxResults ?? 6, 2), 10);
-  const usable = o.engines.filter((e) => e.enabled && ENGINES[e.id] && (!e.paid || o.allowPaid)).sort((a, b) => a.priority - b.priority);
+  // Wikipedia only has encyclopedic articles (e.g. "Climate of Moscow"), never today's reading — for a weather
+  // question it is the exact "irrelevant page" the admin/user complained about, so it is excluded for those and
+  // the dedicated openmeteo engine answers instead.
+  const isWeather = /погод|weather/i.test(o.message);
+  const usable = o.engines.filter((e) => e.enabled && ENGINES[e.id] && (!e.paid || o.allowPaid) && !(isWeather && e.id === 'wikipedia')).sort((a, b) => a.priority - b.priority);
   const hits: SearchHit[] = []; const errors: SearchOutcome['errors'] = []; const used: string[] = [];
   const seen = new Set<string>();
   const add = (h: SearchHit) => {
@@ -260,6 +264,12 @@ export async function webSearch(o: { message: string; engines: EngineCfg[]; lang
       else { const e = r.reason as { code?: string; detail?: string }; errors.push({ engine: eng.id, code: e?.code || 'error', detail: String(e?.detail || '').slice(0, 160) }); }
     }
     if (got) used.push(eng.id);
+    // openmeteo is an authoritative, dedicated answer for this exact question — once it has one, generic engines
+    // (Wikipedia, DuckDuckGo…) would only dilute the result with unrelated pages, so they are skipped.
+    if (eng.id === 'openmeteo' && got) break;
+  }
+  if (!usable.length && !directUrls.length) {
+    errors.push({ engine: 'config', code: 'no_engine_enabled', detail: 'No free search provider is enabled by the administrator' });
   }
   // direct page fetches stay first (they are exactly what the user pointed at); engine results fill the rest
   const direct = hits.filter((h) => h.engine === 'direct');

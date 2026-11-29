@@ -1006,3 +1006,29 @@ test('Phase 4.1 cost protection: server-only keys, encrypted BYOK, atomic credit
   const dash = readFileSync(join(ROOT, 'supabase/dashboard/ai-chat.ts'), 'utf8');
   assert.ok(dash.includes('export function planRoute') && dash.includes('export async function callOpenAI'), 'dashboard copy contains the router and adapters');
 });
+
+
+// =====================================================================
+// Phase 4.3 — live activity timeline (honest, stage-based, no fabricated progress)
+// =====================================================================
+test('Phase 4.3 activity timeline: only real server stages are shown, never predicted ones', () => {
+  const src = readFileSync(join(ROOT, 'js/components/ai-tools.js'), 'utf8');
+  // the old implementation predicted a fixed per-specialist stage plan and could mark a stage the server never
+  // reported (e.g. 'prompting' for a presentation task) as "done" once the task finished — that is exactly the
+  // fabricated-progress bug this guards against.
+  assert.ok(!src.includes('STAGE_PLAN'), 'no predicted per-specialist stage plan — only task.stages (real server events) drive the timeline');
+  assert.ok(src.includes('const seen = (task.stages || []).map'), 'timeline is built from the real task.stages array');
+  assert.ok(src.includes("status = !isLast ? 'done' : st === 'error' ? 'error' : st === 'cancelled' ? 'error' : running ? 'now' : 'done'"),
+    'every stage but the last one is already done; the last is now/done/error depending on real task status');
+});
+test('Phase 4.3 fmtElapsed: readable elapsed-time formatting with correct thresholds', () => {
+  const src = readFileSync(join(ROOT, 'js/components/ai-tools.js'), 'utf8');
+  assert.ok(src.includes("export const fmtElapsed = (ms) => (ms < 1000 ? '<1 \u0441' : ms < 60000 ? Math.round(ms / 1000) + ' \u0441' : Math.round(ms / 60000) + ' \u043c\u0438\u043d');"),
+    'fmtElapsed keeps its documented <1с / Nс / Nмин thresholds (sub-second, sub-minute, minutes)');
+});
+test('Phase 4.3 right panel: context shown for a real signal, never an empty always-on panel', () => {
+  const src = readFileSync(join(ROOT, 'js/views/ai.js'), 'utf8');
+  assert.ok(src.includes("meaningful = specialist !== 'general' || selection.source !== 'auto' || atts.length > 0 || srcItems.length > 0 || taskMsgs.length > 0"),
+    'the panel auto-opens only when there is something real to show (model/specialist/attachments/sources/tasks), never unconditionally');
+  assert.ok(src.includes("ctxOverride = !root.classList.contains('has-ctx')"), 'the header toggle can still force it open or closed regardless of content');
+});

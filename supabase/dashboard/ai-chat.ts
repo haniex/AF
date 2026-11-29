@@ -945,7 +945,11 @@ export async function fetchPage(u: string, ms = 7000, maxBytes = 1_500_000): Pro
 export async function webSearch(o: { message: string; engines: EngineCfg[]; lang: 'ru' | 'en'; maxResults?: number; fetchPages?: number; allowPaid?: boolean; queries?: string[] }): Promise<SearchOutcome> {
   const queries = (o.queries?.length ? o.queries : planQueries(o.message, 2)).filter(Boolean);
   const n = Math.min(Math.max(o.maxResults ?? 6, 2), 10);
-  const usable = o.engines.filter((e) => e.enabled && ENGINES[e.id] && (!e.paid || o.allowPaid)).sort((a, b) => a.priority - b.priority);
+  // Wikipedia only has encyclopedic articles (e.g. "Climate of Moscow"), never today's reading — for a weather
+  // question it is the exact "irrelevant page" the admin/user complained about, so it is excluded for those and
+  // the dedicated openmeteo engine answers instead.
+  const isWeather = /погод|weather/i.test(o.message);
+  const usable = o.engines.filter((e) => e.enabled && ENGINES[e.id] && (!e.paid || o.allowPaid) && !(isWeather && e.id === 'wikipedia')).sort((a, b) => a.priority - b.priority);
   const hits: SearchHit[] = []; const errors: SearchOutcome['errors'] = []; const used: string[] = [];
   const seen = new Set<string>();
   const add = (h: SearchHit) => {
@@ -980,6 +984,12 @@ export async function webSearch(o: { message: string; engines: EngineCfg[]; lang
       else { const e = r.reason as { code?: string; detail?: string }; errors.push({ engine: eng.id, code: e?.code || 'error', detail: String(e?.detail || '').slice(0, 160) }); }
     }
     if (got) used.push(eng.id);
+    // openmeteo is an authoritative, dedicated answer for this exact question — once it has one, generic engines
+    // (Wikipedia, DuckDuckGo…) would only dilute the result with unrelated pages, so they are skipped.
+    if (eng.id === 'openmeteo' && got) break;
+  }
+  if (!usable.length && !directUrls.length) {
+    errors.push({ engine: 'config', code: 'no_engine_enabled', detail: 'No free search provider is enabled by the administrator' });
   }
   // direct page fetches stay first (they are exactly what the user pointed at); engine results fill the rest
   const direct = hits.filter((h) => h.engine === 'direct');
@@ -1313,13 +1323,32 @@ const P = {
     ].join('\n'),
   },
   web: {
+    // 'on' is used ONLY for the Gemini call that actually declares the google_search tool for THIS request —
+    // it is the one case where "you have a search tool" is literally true. Every other path (OpenRouter, Groq,
+    // Anthropic, local Ollama, and Gemini when grounding is off or its tool call failed) never declares a tool;
+    // for those, withSources()/resolveWebClaim() below swaps this baseline for 'used' or 'failed' so the model is
+    // never told it "has a tool" it cannot call, and never contradicts a WEB SEARCH RESULTS block that follows it.
     on: {
       en: 'WEB ACCESS: you have the Google Search tool. Use it whenever the answer depends on current or verifiable facts — news, events, prices, exchange rates, weather, releases, versions, people in office, statistics, schedules, or anything you are not sure about. Prefer recent, authoritative sources, mention dates of the facts you report, and if sources disagree say so. Do not search for things you can answer from general knowledge (writing, code, explanations). Never invent sources or links — the interface shows the real sources under your answer.',
       ru: 'ДОСТУП В ИНТЕРНЕТ: у тебя есть инструмент Google Search. Используй его, когда ответ зависит от актуальных или проверяемых фактов — новости, события, цены, курсы, погода, релизы, версии, кто занимает должность, статистика, расписания или всё, в чём ты не уверен. Предпочитай свежие и авторитетные источники, указывай даты фактов, при расхождении источников скажи об этом. Не ищи то, что решается общими знаниями (тексты, код, объяснения). Никогда не выдумывай источники и ссылки — интерфейс сам покажет реальные источники под ответом.',
     },
     off: {
-      en: 'You have no internet access in this request. Do not invent current events, live prices, exchange rates or other real-time data; say honestly that the data may be outdated and suggest enabling "Internet" in the composer.',
-      ru: 'В этом запросе доступа в интернет нет. Не выдумывай текущие события, актуальные цены, курсы и другие данные в реальном времени; честно скажи, что данные могут быть устаревшими, и предложи включить «Интернет» в поле ввода.',
+      en: 'You have no internet access in this request. Do not invent current events, live prices, exchange rates or other real-time data; say honestly that the data may be outdated.',
+      ru: 'В этом запросе доступа в интернет нет. Не выдумывай текущие события, актуальные цены, курсы и другие данные в реальном времени; честно скажи, что данные могут быть устаревшими.',
+    },
+    // The application already ran a real web search for this message and the results are in the
+    // "WEB SEARCH RESULTS" / "РЕЗУЛЬТАТЫ ПОИСКА" block right below this instruction — this is live internet
+    // access for THIS message, not a tool you call yourself. Answer from it and cite [1], [2] …
+    used: {
+      en: 'WEB ACCESS: the application already searched the web for this message — see the WEB SEARCH RESULTS block right below. That block IS your live internet access for this message (you did not call a tool; the app fetched it for you). Answer from it, cite sources as [1], [2] … matching the numbers there, and mention dates of time-sensitive facts. If the block does not actually answer the question, say so plainly instead of guessing.',
+      ru: 'ДОСТУП В ИНТЕРНЕТ: приложение уже выполнило поиск в интернете для этого сообщения — результаты в блоке РЕЗУЛЬТАТЫ ПОИСКА ниже. Этот блок — и есть твой реальный доступ в интернет для этого сообщения (ты не вызывал инструмент сам, приложение нашло это за тебя). Отвечай по этому блоку, указывай источники как [1], [2] … по номерам там, упоминай даты для фактов, зависящих от времени. Если блок не отвечает на вопрос — прямо скажи об этом, не выдумывай.',
+    },
+    // A real search was attempted for this message but returned nothing usable (no engine configured, all
+    // failed, or no relevant pages found) — tell the user plainly instead of pretending to know or claiming a
+    // generic lack of internet access (a search DID happen, it just found nothing).
+    failed: {
+      en: 'WEB ACCESS: the application tried to search the web for this message but the search did not return anything usable (no results, or no search provider is configured). Say plainly that you could not retrieve current data for this and why — do not invent facts and do not claim you never have internet access in general.',
+      ru: 'ДОСТУП В ИНТЕРНЕТ: приложение пыталось найти ответ в интернете для этого сообщения, но поиск не дал ничего полезного (нет результатов или не настроен ни один источник поиска). Прямо скажи, что не смог найти актуальные данные по этому вопросу и почему — не выдумывай факты и не говори, что у тебя вообще нет доступа в интернет.',
     },
   },
   create: {
@@ -1770,10 +1799,19 @@ async function handle(req: Request): Promise<Response> {
       .then(async (r) => { search = r; await recordSearch(db, r); return r; }).catch(() => null);
     return searchPromise;
   };
+  // The claim about internet access baked into msgs[0] (system message) must always match what the model is
+  // actually given THIS turn — never "you have a tool" when no tool was declared, and never silently contradict
+  // a real WEB SEARCH RESULTS block that follows it. This is the one place that resolves it for every non-native
+  // call (OpenRouter, Groq, Anthropic, local Ollama prepare, and Gemini when grounding is off or falls back).
+  const resolveWebClaim = (sysText: string, out: SearchOutcome | null): string => {
+    if (!webWanted) return sysText; // no search was even attempted this turn — the plain 'off' claim stays true
+    const normalized = sysText.replace(P.web.on[lang], P.web.off[lang]); // never leave the Gemini-only 'on' claim for another provider
+    return normalized.replace(P.web.off[lang], out?.ok ? P.web.used[lang] : P.web.failed[lang]);
+  };
   const withSources = (msgs: ChatMsg[], out: SearchOutcome | null): ChatMsg[] => {
-    if (!out?.ok) return msgs;
-    const block = sourcesPrompt(out.hits, lang);
-    return [{ ...msgs[0], content: textOf(msgs[0].content) + '\n\n' + block }, ...msgs.slice(1)];
+    const sys = resolveWebClaim(textOf(msgs[0].content), out);
+    const content = out?.ok ? sys + '\n\n' + sourcesPrompt(out.hits, lang) : sys;
+    return [{ ...msgs[0], content }, ...msgs.slice(1)];
   };
 
   if (isPrepare) {
@@ -1784,7 +1822,7 @@ async function handle(req: Request): Promise<Response> {
       const rl = await db.rpc('ai_rate_consume', { p_user: uid, p_limit: s.per_minute_limit, p_request: null });
       if (!rl.error && rl.data && !(rl.data as Minute).allowed) return json(req, { error: 'rate_limited', retry_after: (rl.data as Minute).retry_after }, 429);
       const out = await ensureSearch();
-      msgs = withSources(chatMessages.map((m, i) => (i === 0 ? { ...m, content: textOf(m.content).replace(P.web.off[lang], '') } : m)), out);
+      msgs = withSources(chatMessages, out);
       webInfo = { used: !!out?.ok, sources: (out?.hits ?? []).map((h) => ({ title: h.title, url: h.url, date: h.date ?? null })), queries: out?.queries ?? [], engines: out?.engines ?? [], notice: out && !out.ok ? 'search_failed' : null,
         errors: (out?.errors ?? []).slice(0, 4).map((e) => e.engine + ': ' + e.code) };
     }
@@ -1848,12 +1886,11 @@ async function handle(req: Request): Promise<Response> {
     const ctrl = new AbortController();
     const timer = setTimeout(() => ctrl.abort(), 90_000);
     failure = null; webUsed = false; grounding = { sources: [], queries: [] };
-    let extraSys = '';
-    const call = (withWeb: boolean, g = gen) => fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`, {
+    const call = (withWeb: boolean, g = gen, sysText = sys) => fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`, {
       method: 'POST', signal: ctrl.signal,
       headers: { 'Content-Type': 'application/json', 'x-goog-api-key': key },
       body: JSON.stringify({
-        systemInstruction: { parts: [{ text: (withWeb ? sys.replace(P.web.off[lang], P.web.on[lang]) : sys) + extraSys }] },
+        systemInstruction: { parts: [{ text: withWeb ? sysText.replace(P.web.off[lang], P.web.on[lang]) : sysText }] },
         contents: gContents,
         ...(withWeb ? { tools: [{ google_search: {} }] } : {}),
         generationConfig: { temperature, maxOutputTokens: mt, ...g },
@@ -1874,8 +1911,8 @@ async function handle(req: Request): Promise<Response> {
         webNotice = res.status === 429 ? 'search_quota' : 'search_unavailable';
         providerDetail = googleReason(txt);
         const out = await ensureSearch();
-        if (out?.ok) { extraSys = '\n\n' + sourcesPrompt(out.hits, lang); webNotice = null; }
-        res = await call(false);
+        if (out?.ok) webNotice = null;
+        res = await call(false, gen, resolveWebClaim(sys, out));
       } else webUsed = webOn;
       let quotaHit = false;
       if (!res.ok && res.status === 429) {

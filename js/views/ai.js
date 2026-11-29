@@ -49,6 +49,28 @@ const IC = {
 let mode = 'chat';
 let outputType = null;
 
+// A plain-chat request for a specific file format ("сделай PPTX", "нужен docx", "таблицу в Excel", "собери
+// сайт") must produce an ACTUAL file, not a text model pretending to — so it is detected here and routed to the
+// matching specialist/task pipeline automatically, instead of answering with text that only looks like a document.
+// A format word (pptx/docx/xlsx/website…) on its own is unambiguous — always a file request. A softer category
+// word (презентация/сайт/таблица…) only counts together with an actual creation verb, so "посоветуй, какой
+// сайт сделать" (advice) is not routed as "build this website" (generation).
+const MAKE_VERB = /сдела\w*|созда\w*|собер\w*|сгенерир\w*|подготов\w*|построй\w*|нужен|нужна|нужно|generate|create|build|make/i;
+const FILE_INTENT = [
+  { id: 'presentation', strict: /\bpptx\b|powerpoint/i, soft: /презентац\w*|слайды/i },
+  { id: 'document', strict: /\bdocx\b|\bword\b/i, soft: /вордов\w*/i },
+  { id: 'spreadsheet', strict: /\bxlsx\b|\bexcel\b|эксел\w*|csv[\s-]?файл/i, soft: /таблиц\w*/i },
+  { id: 'website', strict: /\bwebsite\b|\blanding\s*page\b/i, soft: /\bсайт\w*\b|веб-?сайт\w*/i },
+];
+function detectFileIntent(q) {
+  const s = String(q || '');
+  for (const f of FILE_INTENT) {
+    if (f.strict.test(s)) return f.id; // an explicit format word — unambiguous, needs no verb
+    if (f.soft.test(s) && MAKE_VERB.test(s)) return f.id; // a category word together with a creation verb
+  }
+  return null;
+}
+
 export async function render(el, { params }) {
   const prefs = getPreferences().ai;
   const ephemeral = prefs.save_history === false;
@@ -193,7 +215,39 @@ export async function render(el, { params }) {
     lb.innerHTML = String(html`${AX5_ICONS.brain}<span>${t('ax5.lvl.' + level)}</span>`);
     lb.classList.toggle('is-muted', !supports);
     lb.title = supports ? t('ax5.lvlHint.' + level) : t('ax5.lvlNone');
+    paintCtx();
   }
+  // ---------------------------------------------------------------- Phase 4.3: right panel (context & tools)
+  // Shown automatically once there is something worth showing (a non-default model, a specialist, attachments,
+  // sources, or a running/finished task); the header button and mobile close button can force it open/closed
+  // for the rest of this view visit. Nothing here is invented — every row reflects state already held above.
+  function paintCtx() {
+    const ctxbody = $('[data-ctxbody]', el); if (!ctxbody) return;
+    const atts = tray.meta ? tray.meta() : [];
+    const last = messages[messages.length - 1];
+    const srcItems = (last?.sources?.items || []);
+    const taskMsgs = messages.filter((x) => x.task_id);
+    const meaningful = specialist !== 'general' || selection.source !== 'auto' || atts.length > 0 || srcItems.length > 0 || taskMsgs.length > 0;
+    const show = ctxOverride === null ? meaningful : ctxOverride;
+    root.classList.toggle('has-ctx', show);
+    const btn = $('[data-ctx-toggle]', el); if (btn) btn.setAttribute('aria-pressed', String(show));
+    if (!show) return;
+    const loc = getLocal(uidMe);
+    const modelLabel = selection.source === 'auto' ? (aiRouting.routing === 'local' ? (isReady(loc) ? loc.model : t('ax4.chip.localOff')) : t('ax5.auto')) : selectionLabel(selection);
+    ctxbody.innerHTML = String(html`
+      <div class="ax-ctx-sec"><p>${t('ax5.ctx.model')}</p><div class="ax-ctx-row">${raw(IC.chip)}<span>${modelLabel}</span></div></div>
+      <div class="ax-ctx-sec"><p>${t('ax5.ctx.reasoning')}</p><div class="ax-ctx-row">${AX5_ICONS.brain}<span>${t('ax5.lvl.' + level)}</span></div></div>
+      ${specialist !== 'general' ? html`<div class="ax-ctx-sec"><p>${t('ax5.ctx.specialist')}</p><div class="ax-ctx-row">${specIcon(specialist)}<span>${t('ax5.sp.' + specialist)}</span></div></div>` : ''}
+      <div class="ax-ctx-sec"><p>${t('ax5.ctx.attachments')}</p>${atts.length ? atts.map((a) => html`<div class="ax-ctx-file"><span class="at__ext">${(a.ext || '?').toUpperCase().slice(0, 4)}</span><span>${a.name}</span></div>`) : html`<p class="ax-ctx-empty">${t('ax5.ctx.none')}</p>`}</div>
+      <div class="ax-ctx-sec"><p>${t('ax.sources')}</p>${srcItems.length ? srcItems.slice(0, 8).map((x, i) => html`<a class="ax-ctx-row" href="${safeSourceUrl(x.url)}" target="_blank" rel="noopener noreferrer nofollow"><b>${i + 1}</b><span>${x.title}</span></a>`) : html`<p class="ax-ctx-empty">${t('ax5.ctx.none')}</p>`}</div>
+      <div class="ax-ctx-sec"><p>${t('ax5.ctx.tasks')}</p>${taskMsgs.length ? taskMsgs.map((m2) => html`<button type="button" class="ax-ctx-row" data-ctx-task="${m2.task_id}">${specIcon('general')}<span>${(m2.content || t('ax5.sp.general')).slice(0, 60)}</span></button>`) : html`<p class="ax-ctx-empty">${t('ax5.ctx.none')}</p>`}</div>
+    `);
+    $$('[data-ctx-task]', ctxbody).forEach((b) => b.addEventListener('click', () => {
+      const node = body.querySelector(`[data-task-mount="${b.dataset.ctxTask}"]`); node?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    }));
+  }
+  $('[data-ctx-toggle]', el).addEventListener('click', () => { ctxOverride = !root.classList.contains('has-ctx'); paintCtx(); });
+  $('[data-ctx-close]', el).addEventListener('click', () => { ctxOverride = false; paintCtx(); });
   let catalogReady = false; const cachedOk = () => catalogReady;
   const paintRouteChip = () => paintPickers();
   supabase.from('ai_user_settings').select('routing,allow_fallback,reasoning').eq('user_id', uidMe).maybeSingle()
@@ -408,13 +462,19 @@ export async function render(el, { params }) {
       ${queries.length ? html`<div class="ax-queries"><small>${t('ax.searchedFor')}</small>${queries.map((q) => html`<a href="https://www.google.com/search?q=${encodeURIComponent(q)}" target="_blank" rel="noopener noreferrer nofollow">${q}</a>`)}</div>` : ''}
     </div>`;
   }
+  // Keep the latest message pinned while the user is reading the bottom (chat behavior); but if they scrolled
+  // up to an older message, re-rendering (e.g. a live task card ticking) must not yank them back down.
+  const nearBottom = () => body.scrollHeight - body.scrollTop - body.clientHeight < 80;
   function paint() {
+    const stick = nearBottom();
+    const prevTop = body.scrollTop; const prevHeight = body.scrollHeight;
     taskUnmounts.forEach((u) => u()); taskUnmounts.clear();
-    if (!messages.length) return paintEmpty();
+    if (!messages.length) { paintCtx(); return paintEmpty(); }
     body.innerHTML = String(html`${messages.map((m, i) => msgHtml(m, i))}`);
     bindTools(body);
     $$('[data-task-mount]', body).forEach((n) => taskUnmounts.set(n.dataset.taskMount, mountTask(n, n.dataset.taskMount, { onContinue: continueSite })));
-    body.scrollTop = body.scrollHeight;
+    if (stick) body.scrollTop = body.scrollHeight; else body.scrollTop = prevTop + (body.scrollHeight - prevHeight);
+    paintCtx();
   }
   cleanups.push(() => { taskUnmounts.forEach((u) => u()); taskUnmounts.clear(); });
   function continueSite(task) {
@@ -511,6 +571,12 @@ export async function render(el, { params }) {
     if (tray.busy()) { toast(t('ax5.waitUpload'), 'info'); return; }
     const requestId = requestIdFor(lastFailed, q, ephemeral ? null : conversationId, uid);
     const atts = tray.payload(); const attMeta = tray.meta();
+    // Honest routing: a plain-chat ask for a specific file format gets the real file-generation pipeline, not a
+    // text answer dressed up as one — the composer chip updates so the user sees what is actually running.
+    if (!regen && specialist === 'general' && !AF_ONLY.includes(mode)) {
+      const want = detectFileIntent(q);
+      if (want && TASK_SPECIALISTS.includes(want) && want !== specialist) { setSpecialist(want); toast(t('ax5.autoSpecialist', { s: t('ax5.sp.' + want) }), 'info', 4000); }
+    }
     const sp = specialist; const isTask = TASK_SPECIALISTS.includes(sp);
     busy = true; sendBtn.disabled = true; stopBtn.hidden = false; sendBtn.hidden = true; stopped = null;
     const startedConv = conversationId;

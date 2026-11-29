@@ -28,6 +28,7 @@ const IC = {
   starOn: raw('<svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true"><path fill="currentColor" d="m12 3.6 2.6 5.3 5.8.8-4.2 4.1 1 5.8L12 16.9l-5.2 2.7 1-5.8-4.2-4.1 5.8-.8z"/></svg>'),
   stop: raw('<svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true"><rect x="6" y="6" width="12" height="12" rx="2" fill="currentColor"/></svg>'),
   eye: I('<path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/>'),
+  chevDown: I('<path d="M6 9l6 6 6-6"/>'),
   globe: I('<circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c2.6 2.8 3.9 5.8 3.9 9s-1.3 6.2-3.9 9c-2.6-2.8-3.9-5.8-3.9-9S9.4 5.8 12 3Z"/>'),
 };
 export { IC as AX5_ICONS };
@@ -273,20 +274,48 @@ async function exportTask(task) {
 }
 const errText = (code) => { const c = code || 'generic'; const a5 = t('ax5.err.' + c); if (a5 !== 'ax5.err.' + c) return a5; const a4 = t('ax4.err.' + c); return a4 !== 'ax4.err.' + c ? a4 : t('ax5.err.generic'); };
 const STAGES = { searching: 'ax5.st.searching', prompting: 'ax5.st.prompting', rendering: 'ax5.st.rendering', saving: 'ax5.st.saving', generating: 'ax5.st.generating', validating: 'ax5.st.validating', repairing: 'ax5.st.repairing', export: 'ax5.st.export', queued: 'ax5.st.queued', done: 'ax5.st.done', error: 'ax5.st.error', cancelled: 'ax5.st.cancelled' };
-export function taskCardHtml(task, files = [], thumbs = {}) {
+export const fmtElapsed = (ms) => (ms < 1000 ? '<1 с' : ms < 60000 ? Math.round(ms / 1000) + ' с' : Math.round(ms / 60000) + ' мин');
+/** Live activity timeline for one task: lists ONLY the stages the server actually reported in task.stages —
+ *  no predicted/fabricated steps for stages this specialist might never reach (e.g. 'prompting' only ever
+ *  happens for image tasks). Each real stage gets done/now/error and the elapsed time between its real
+ *  timestamp and the next one; the only non-real addition is a terminal "export" marker, and only once the
+ *  server itself says the result is ready. Expand/collapse keeps the card compact. */
+function timelineHtml(task, expanded) {
+  const st = task.status; const running = st === 'queued' || st === 'running';
+  const seen = (task.stages || []).map((s) => ({ stage: s.stage, at: s.at }));
+  const items = seen.map((s, i) => {
+    const isLast = i === seen.length - 1;
+    const status = !isLast ? 'done' : st === 'error' ? 'error' : st === 'cancelled' ? 'error' : running ? 'now' : 'done';
+    const next = i + 1 < seen.length ? seen[i + 1].at : (isLast && running ? new Date().toISOString() : null);
+    const elapsed = next ? fmtElapsed(Math.max(0, Date.parse(next) - Date.parse(s.at))) : null;
+    return { stage: s.stage, status, elapsed };
+  });
+  if (!items.length && (running || st === 'queued')) items.push({ stage: 'queued', status: 'now', elapsed: null });
+  if ((st === 'done' || st === 'ready') && !items.some((x) => x.stage === 'export')) items.push({ stage: 'export', status: 'done', elapsed: null });
+  const ICN = { done: '✓', now: '', error: '!' };
+  return html`<ol class="tk__timeline ${expanded ? 'is-open' : ''}">${items.map((x) => html`
+    <li class="tk__step tk__step--${x.status}"><span class="tk__dot">${x.status === 'now' ? html`<i class="tk__spin"></i>` : ICN[x.status]}</span>
+      <span class="tk__label">${t(STAGES[x.stage] || x.stage)}</span>
+      ${x.elapsed ? html`<small class="tk__time">${x.elapsed}</small>` : ''}
+      <small class="tk__state">${t('ax5.tl.' + x.status)}</small></li>`)}
+  </ol>`;
+}
+export function taskCardHtml(task, files = [], thumbs = {}, expanded = true) {
   const st = task.status; const running = st === 'queued' || st === 'running' || st === 'ready';
-  const stages = (task.stages || []).map((s) => s.stage);
   const route = task.result?.route; const model = task.model || route?.model;
+  const started = task.created_at ? Date.parse(task.created_at) : null;
+  const ended = ['done', 'ready', 'error', 'cancelled'].includes(st) && task.updated_at ? Date.parse(task.updated_at) : null;
+  const totalElapsed = started ? fmtElapsed((ended || Date.now()) - started) : null;
   return html`<div class="tk tk--${st}" data-task="${task.id}">
     <header class="tk__head"><span class="tk__ico">${specIcon(task.specialist)}</span><span class="tk__t"><b>${task.title || t('ax5.sp.' + task.specialist)}</b>
-      <small>${t('ax5.sp.' + task.specialist)}${model ? ' · ' + providerName(task.provider || route?.provider) + ' · ' + model : ''}</small></span>
-      ${running && st !== 'ready' ? html`<button type="button" class="af-link" data-task-cancel="${task.id}">${t('common.cancel')}</button>` : ''}</header>
-    <ol class="tk__stages">${stages.map((s, i) => html`<li class="${i === stages.length - 1 && running ? 'is-now' : 'is-done'}">${t(STAGES[s] || s)}</li>`)}${st === 'ready' ? html`<li class="is-now">${t('ax5.st.export')}</li>` : ''}${stages.length === 0 && running ? html`<li class="is-now">${t('ax5.st.queued')}</li>` : ''}</ol>
-    ${running ? html`<p class="tk__note">${t('ax5.taskBackground')}</p>` : ''}
+      <small>${t('ax5.sp.' + task.specialist)}${model ? ' · ' + providerName(task.provider || route?.provider) + ' · ' + model : ''}${totalElapsed ? ' · ' + totalElapsed : ''}</small></span>
+      ${running && st !== 'ready' ? html`<button type="button" class="af-link" data-task-cancel="${task.id}">${t('common.cancel')}</button>` : ''}
+      <button type="button" class="tk__toggle" data-task-toggle aria-expanded="${expanded}" aria-label="${t('ax5.tl.toggle')}">${raw(IC.chevDown)}</button></header>
+    ${timelineHtml(task, expanded)}
     ${st === 'error' ? html`<p class="tk__err">${errText(task.error_code)}${task.error_detail ? html` <small>[${task.error_detail}]</small>` : ''}</p>` : ''}
     ${task.result?.warnings?.length ? html`<p class="tk__note">${t('ax5.taskWarnings')}</p>` : ''}
     ${files.length ? html`<div class="tk__files">${files.map((f) => html`<div class="tk__file">${thumbs[f.path] ? html`<img src="${thumbs[f.path]}" alt="" loading="lazy" />` : html`<span class="at__ext">${(f.ext || '').toUpperCase()}</span>`}
-      <span><b>${f.name}</b><small>${fmtSize(f.size)}</small></span>
+      <span><b>${f.name}</b><small>${fmtSize(f.size)} · ${(f.ext || '').toUpperCase()}</small></span>
       <button type="button" class="wx-btn" data-dl="${f.id}">${icon('download')}<span>${t('common.download')}</span></button></div>`)}</div>
       <div class="af-row tk__acts">${task.result?.spec || task.specialist === 'image' ? html`<button type="button" class="wx-btn" data-preview="${task.id}">${IC.eye}<span>${t('ax5.preview')}</span></button>` : ''}
         ${task.specialist === 'website' ? html`<button type="button" class="wx-btn" data-continue="${task.id}">${icon('builder')}<span>${t('ax5.continueEdit')}</span></button>` : ''}
@@ -296,7 +325,7 @@ export function taskCardHtml(task, files = [], thumbs = {}) {
 }
 /** Renders + keeps a task card live (poll every 2 s while it runs; exports files when the spec is ready). */
 export function mountTask(el, taskId, { onContinue } = {}) {
-  let alive = true; let timer = 0; let task = null;
+  let alive = true; let timer = 0; let task = null; let expanded = true;
   const paint = async () => {
     const { data } = await supabase.from('ai_tasks').select('*').eq('id', taskId).maybeSingle();
     if (!alive || !el.isConnected) return;
@@ -308,7 +337,7 @@ export function mountTask(el, taskId, { onContinue } = {}) {
       files = (fs || []).sort((a, b) => FMT_ORDER(a.ext) - FMT_ORDER(b.ext)); thumbs = await WS.fileThumbs(files).catch(() => ({}));
     }
     if (!alive) return;
-    el.innerHTML = String(taskCardHtml(task, files, thumbs));
+    el.innerHTML = String(taskCardHtml(task, files, thumbs, expanded));
     bind(files);
     if (task.status === 'ready' && task.result?.spec) {
       exportTask(task).then(() => setTimeout(paint, 300), () => {
@@ -316,6 +345,7 @@ export function mountTask(el, taskId, { onContinue } = {}) {
         el.querySelector('[data-retry-export]')?.addEventListener('click', () => { try { localStorage.removeItem('af.task.exp.' + task.id); } catch (_) { /* noop */ } paint(); });
       });
     }
+    // live while running: 2 s ticks keep the timeline/elapsed time moving; once settled, stop polling the DB
     if (['queued', 'running'].includes(task.status)) { clearTimeout(timer); timer = setTimeout(paint, 2000); }
   };
   const bind = (files) => {
@@ -327,6 +357,7 @@ export function mountTask(el, taskId, { onContinue } = {}) {
     $('[data-task-cancel]', el)?.addEventListener('click', async () => { await supabase.rpc('ai_task_cancel', { p_task: taskId }); paint(); });
     $('[data-preview]', el)?.addEventListener('click', () => previewTask(task, files));
     $('[data-continue]', el)?.addEventListener('click', () => onContinue?.(task));
+    $('[data-task-toggle]', el)?.addEventListener('click', () => { expanded = !expanded; paint(); });
   };
   paint();
   return () => { alive = false; clearTimeout(timer); };

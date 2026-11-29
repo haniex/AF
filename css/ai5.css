@@ -90,6 +90,25 @@
 .tk__stages li.is-now::before { content: '● '; color: var(--accent); animation: tk-pulse 1.2s ease-in-out infinite; }
 @keyframes tk-pulse { 50% { opacity: 0.3; } }
 .tk--error .tk__stages li.is-now::before, .tk--cancelled .tk__stages li.is-now::before { content: '× '; color: var(--err); animation: none; }
+/* ---- Phase 4.3: live activity timeline (replaces the flat .tk__stages chip list above, kept for old cards) */
+.tk__toggle { flex: none; width: 26px; height: 26px; display: grid; place-items: center; border-radius: var(--r-6); color: var(--text-3); transition: transform .2s var(--ease), background .15s; }
+.tk__toggle:hover { background: var(--hover); color: var(--text); }
+.tk__toggle svg { width: 14px; height: 14px; }
+.tk__timeline:not(.is-open) { display: none; }
+.tk__timeline { display: grid; gap: 2px; margin: 0; padding: 2px 0 0; list-style: none; }
+.tk__step { display: flex; align-items: baseline; gap: var(--s-8); padding: 3px 0; font-size: var(--fs-13); color: var(--text-3); }
+.tk__dot { flex: none; width: 16px; height: 16px; display: inline-grid; place-items: center; border-radius: 50%; font-size: 10px; line-height: 1; background: var(--bg-3); color: var(--text-3); }
+.tk__step--done .tk__dot { background: color-mix(in srgb, var(--ok) 18%, transparent); color: var(--ok); }
+.tk__step--now .tk__dot { background: color-mix(in srgb, var(--accent) 16%, transparent); }
+.tk__step--error .tk__dot { background: color-mix(in srgb, var(--err) 18%, transparent); color: var(--err); }
+.tk__step--done .tk__label { color: var(--text-2); }
+.tk__step--now .tk__label { color: var(--text); font-weight: 500; }
+.tk__label { flex: 1; min-width: 0; }
+.tk__time { color: var(--text-3); font-size: var(--fs-12); }
+.tk__state { color: var(--text-3); font-size: var(--fs-12); min-width: 64px; text-align: right; }
+.tk__spin { display: block; width: 9px; height: 9px; border-radius: 50%; border: 1.5px solid color-mix(in srgb, var(--accent) 40%, transparent); border-top-color: var(--accent); animation: tk-spin .7s linear infinite; }
+@keyframes tk-spin { to { transform: rotate(360deg); } }
+.tk .tk__toggle[aria-expanded="false"] svg { transform: rotate(-90deg); }
 .tk__note { color: var(--text-2); font-size: var(--fs-12); }
 .tk__err { color: var(--err); font-size: var(--fs-13); }
 .tk__files { display: grid; gap: 6px; }
